@@ -590,6 +590,8 @@ final class SessionStore: ObservableObject {
     // Suppress duplicate Internet-loss alerts from concurrent API calls.
     // Reset only after a real HTTP response proves connectivity is back.
     private var hasPresentedOfflineAlertForCurrentOutage = false
+    // One auth/me check at a time after a request ended "unauthorized".
+    private var confirmingSessionRejection = false
 
     init() {
         aiAssistantMobileEnabled =
@@ -2136,6 +2138,9 @@ final class SessionStore: ObservableObject {
 
     private func present(_ error: Error) {
         guard !(error is CancellationError) else { return }
+        if let networkError = error as? NetworkError, case .unauthorized = networkError {
+            confirmSessionRejected()
+        }
 
         let isOfflineError: Bool
         if let networkError = error as? NetworkError,
@@ -2181,6 +2186,39 @@ final class SessionStore: ObservableObject {
         } else {
             errorTitle = "Chưa thể thực hiện"
             errorOffersSettings = false
+        }
+    }
+
+    /// A request ended "unauthorized": its token and the refresh token were
+    /// both turned down (account set to "Tạm nghỉ", session revoked, password
+    /// changed). Ask auth/me once with the current token, without renewing,
+    /// and sign out when that is rejected too, instead of leaving the user on
+    /// cached data behind an alert. Offline or server errors keep the session,
+    /// and a session started meanwhile is never signed out.
+    private func confirmSessionRejected() {
+        guard state == .signedIn, !confirmingSessionRejection, let token, !token.isEmpty else { return }
+        confirmingSessionRejection = true
+        let generation = SessionGeneration.current
+        Task { @MainActor [weak self] in
+            var rejected = false
+            do {
+                let _: Profile = try await APIClient.shared.request(
+                    "auth/me",
+                    token: token,
+                    body: Optional<EmptyBody>.none,
+                    allowSessionRefresh: false
+                )
+            } catch NetworkError.unauthorized {
+                rejected = true
+            } catch {}
+            guard let self else { return }
+            self.confirmingSessionRejection = false
+            guard rejected,
+                  generation == SessionGeneration.current,
+                  self.token == token,
+                  self.state == .signedIn else { return }
+            sessionRestoreLogger.notice("Session rejected by the server: signing out")
+            self.signOut()
         }
     }
 
