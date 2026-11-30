@@ -789,7 +789,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
         joinable = room.online && onJoin != nil ? OnlineMeetingCard.joinable(bookings, now: now) : nil
         // "Họp trực tuyến" hosts many meetings at once: never "Đang họp".
         let status = room.online
-            ? (available: true, text: joinable.map { OnlineMeetingCard.status($0, now: now) } ?? "Họp qua video · nhiều cuộc cùng lúc")
+            ? (available: true, text: joinable.map { OnlineMeetingCard.status($0, now: now) } ?? "Họp qua video")
             : LegacyMeetingUI.roomStatus(bookings: bookings, day: day, now: now)
         available = status.available
 
@@ -1651,7 +1651,8 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
         expected.backgroundColor = red.withAlphaComponent(0.08)
         expected.layer.cornerRadius = 13
         expected.layer.cornerCurve = .continuous
-        card.addArrangedSubview(expected)
+        // Online meetings: the start is chosen just above and there is no end.
+        if !room.online { card.addArrangedSubview(expected) }
         return card
     }
 

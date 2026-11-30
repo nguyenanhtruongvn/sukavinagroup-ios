@@ -360,29 +360,25 @@ struct MeetingBookingSheet: View {
                 }
             }
 
-            HStack(spacing: 9) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .foregroundStyle(Color.red)
-                VStack(alignment: .leading, spacing: 1) {
-                    if room.online {
-                        Text(OnlineMeetingTime.startTitle(start))
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                        Text("Họp đến khi người tổ chức kết thúc")
-                            .font(.caption)
-                            .foregroundStyle(Color(uiColor: .secondaryLabel))
-                    } else {
+            // Online meetings: the start is chosen just above and there is no
+            // end, so no summary card.
+            if !room.online {
+                HStack(spacing: 9) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(Color.red)
+                    VStack(alignment: .leading, spacing: 1) {
                         Text("Thời gian dự kiến")
                             .font(.caption)
                             .foregroundStyle(Color(uiColor: .secondaryLabel))
                         Text("\(MeetingPresentation.clock.string(from: start)) – \(MeetingPresentation.clock.string(from: endTime))")
                             .font(.subheadline.weight(.bold).monospacedDigit())
                     }
+                    Spacer()
                 }
-                Spacer()
+                .padding(12)
+                .background(Color.red.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
-            .padding(12)
-            .background(Color.red.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
         .padding(16)
         .background(Color(uiColor: .systemBackground))
