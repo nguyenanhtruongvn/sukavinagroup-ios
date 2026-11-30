@@ -151,13 +151,15 @@ final class OnlineMeetingTests: XCTestCase {
             throw XCTSkip("The live meeting test runs only in the meeting workflow.")
         }
         live = true
-        // The server books meetings only from 06:00 to 22:00 Vietnam time.
+        // The server books meetings only from 06:00 to 22:00 Vietnam time;
+        // leave a margin at the end of the day.
         var vietnam = Calendar(identifier: .gregorian)
         vietnam.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")!
-        let hour = vietnam.component(.hour, from: Date())
-        guard (6..<22).contains(hour) && !(hour == 21 && vietnam.component(.minute, from: Date()) >= 50) else {
-            print("MEETING: FAILED: online meetings can be booked only from 06:00 to 22:00 Vietnam time")
-            return XCTFail("Outside the server's booking hours (06:00–22:00 Vietnam time).")
+        let now = vietnam.dateComponents([.hour, .minute], from: Date())
+        let minutes = (now.hour ?? 0) * 60 + (now.minute ?? 0)
+        guard minutes >= 6 * 60 && minutes < 21 * 60 + 45 else {
+            print("MEETING: skipped: outside booking hours 06:00–22:00 Vietnam time")
+            throw XCTSkip("Outside the server's booking hours (06:00–21:45 Vietnam time for this test).")
         }
         let version = env["SUKAVINA_MEETING_IOS"].flatMap { $0.isEmpty ? nil : $0 }
             ?? String(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
