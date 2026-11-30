@@ -166,6 +166,14 @@ struct MeetingBookingDetailSheet: View {
                             }
                         }
                     }
+                    if displayedRoom.online, currentBooking.status != "cancelled", let startDate, let endDate {
+                        JoinOnlineMeetingButton(
+                            bookingID: currentBooking.id,
+                            title: currentBooking.title.isEmpty ? displayedRoom.name : currentBooking.title,
+                            startDate: startDate,
+                            endDate: endDate
+                        )
+                    }
                     Text("Thông tin được đồng bộ theo thời gian thực.")
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center)
                 }

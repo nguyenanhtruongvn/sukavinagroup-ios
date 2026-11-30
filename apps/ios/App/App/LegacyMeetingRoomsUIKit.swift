@@ -772,12 +772,15 @@ private final class LegacyRoomCardCell: UITableViewCell {
         self.onBook = onBook
         self.onMoveUp = onMoveUp
         self.onMoveDown = onMoveDown
-        let status = LegacyMeetingUI.roomStatus(bookings: bookings, day: day, now: now)
+        // "Họp trực tuyến" hosts many meetings at once: never "Đang họp".
+        let status = room.online
+            ? (available: true, text: "Họp cùng lúc nhiều cuộc")
+            : LegacyMeetingUI.roomStatus(bookings: bookings, day: day, now: now)
         available = status.available
 
         nameLabel.text = room.name
         statusLabel.text = status.text
-        chipLabel.text = available ? "Trống" : "Đang họp"
+        chipLabel.text = room.online ? "Trực tuyến" : available ? "Trống" : "Đang họp"
         accessibilityLabel = "\(room.name), \(available ? "Trống" : "Đang họp"), \(status.text)"
         // One VoiceOver item per card; its actions are the card's controls.
         var actions = [
@@ -2547,6 +2550,12 @@ private final class LegacyMeetingDetailController: UIViewController {
             let loading = UIStackView(arrangedSubviews: [spinner, label("Đang tải thông tin người tham gia…", style: .caption1, color: .secondaryLabel), UIView()])
             loading.spacing = 8
             content.addArrangedSubview(loading)
+        }
+
+        if displayedRoom.online, current.status != "cancelled", let start = current.startDate, let end = current.endDate, end > Date() {
+            content.addArrangedSubview(OnlineMeetingJoinUI.button(
+                session: session, bookingID: current.id, title: current.title.isEmpty ? displayedRoom.name : current.title, start: start, end: end, from: self
+            ))
         }
 
         if canShowMeetingControls { content.addArrangedSubview(controlCard()) }

@@ -375,7 +375,8 @@ struct MeetingRoomCard: View {
     /// Shared with the iOS 17 UIKit card (`App/Shared`, unit-tested).
     private var availability: MeetingRoomAvailability {
         MeetingRoomAvailability.status(
-            meetings: bookings.compactMap { booking in
+            // "Họp trực tuyến" hosts many meetings at once: never "Đang họp".
+            meetings: room.online ? [] : bookings.compactMap { booking in
                 guard let start = booking.startDate, let end = booking.endDate else { return nil }
                 return (start: start, end: end)
             },
@@ -432,7 +433,7 @@ struct MeetingRoomCard: View {
                             Circle()
                                 .fill(statusColor)
                                 .frame(width: 6, height: 6)
-                            Text(isAvailable ? "Trống" : "Đang họp")
+                            Text(room.online ? "Trực tuyến" : isAvailable ? "Trống" : "Đang họp")
                                 .font(.caption.weight(.bold))
                         }
                         .foregroundStyle(AppTheme.text(statusColor, chipAlpha: 0.12))
@@ -459,7 +460,7 @@ struct MeetingRoomCard: View {
                 HStack(spacing: 7) {
                     Image(systemName: isAvailable ? "calendar.badge.plus" : "calendar")
                         .font(.subheadline.weight(.bold))
-                    Text(isAvailable ? "Đặt phòng" : "Xem lịch")
+                    Text(room.online ? "Đặt lịch họp" : isAvailable ? "Đặt phòng" : "Xem lịch")
                         .font(.subheadline.weight(.bold))
                 }
                 .frame(maxWidth: .infinity)
@@ -480,7 +481,9 @@ struct MeetingRoomCard: View {
         )
     }
 
-    private var availabilityText: String { availability.text(clock: MeetingPresentation.clock) }
+    private var availabilityText: String {
+        room.online ? "Họp cùng lúc nhiều cuộc" : availability.text(clock: MeetingPresentation.clock)
+    }
 }
 
 /// Decoded room photos, shared by the SwiftUI cards (iOS 18+) and the UIKit

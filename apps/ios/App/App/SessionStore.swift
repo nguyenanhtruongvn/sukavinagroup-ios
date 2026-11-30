@@ -75,6 +75,8 @@ final class MeetingStore: ObservableObject {
     /// The room's next booking once a meeting ending at `end` is over: what
     /// limits extending it (`MeetingExtension`).
     func nextBooking(after end: Date, inRoom roomId: String, excluding bookingID: String) -> MeetingBooking? {
+        // Online meetings run side by side: no next meeting limits an extension.
+        if rooms.first(where: { $0.id == roomId })?.online == true { return nil }
         let others = (bookingsByRoom[roomId] ?? []).filter { $0.id != bookingID }
         guard let start = MeetingExtension.nextStart(after: end, among: others.compactMap(\.startDate)) else {
             return nil
@@ -2693,7 +2695,8 @@ final class SessionStore: ObservableObject {
     private func fetchMeetingSchedule(day: String, token: String) async {
         do {
             let value: MeetingScheduleResponse = try await APIClient.shared.request(
-                "me/meeting-rooms?date=\(day)",
+                // online=1: this app version can join "Họp trực tuyến".
+                "me/meeting-rooms?date=\(day)&online=1",
                 token: token
             )
             guard !Task.isCancelled else { return }
