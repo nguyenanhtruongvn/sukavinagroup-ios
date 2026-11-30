@@ -150,12 +150,17 @@ enum OnlineMeetingJoinUI {
 private final class OnlineMeetingRoomEvents: NSObject, RoomDelegate, @unchecked Sendable {
     var onChange: (() -> Void)?
     var onDisconnect: ((LiveKitError?) -> Void)?
+    var onChat: ((Data) -> Void)?
 
     private func change() { DispatchQueue.main.async { [weak self] in self?.onChange?() } }
     func room(_ room: Room, participantDidConnect participant: RemoteParticipant) { change() }
     func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) { change() }
     func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) { change() }
     func room(_ room: Room, didUpdateConnectionState connectionState: ConnectionState, from oldConnectionState: ConnectionState) { change() }
+    func room(_ room: Room, participant: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType: EncryptionType) {
+        guard topic == MeetingChat.topic else { return }
+        DispatchQueue.main.async { [weak self] in self?.onChat?(data) }
+    }
     func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
         DispatchQueue.main.async { [weak self] in self?.onDisconnect?(error) }
     }
@@ -229,6 +234,10 @@ final class OnlineMeetingViewController: UIViewController {
     private var leaving = false
     private var idleTimerWasDisabled = false
     private var mediaWarning: String?
+    private var chatMessages: [MeetingChat.Message] = []
+    private var unreadChat = 0
+    private let chatPanel = MeetingChatPanel()
+    private let chatButton = UIButton(type: .system)
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
@@ -267,6 +276,10 @@ final class OnlineMeetingViewController: UIViewController {
         view.backgroundColor = UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
         buildLayout()
         events.onChange = { [weak self] in self?.refresh() }
+        events.onChat = { [weak self] data in
+            guard let message = try? JSONDecoder().decode(MeetingChat.Message.self, from: data) else { return }
+            self?.addChat([message], countUnread: true)
+        }
         events.onDisconnect = { [weak self] error in self?.disconnected(error) }
         room.add(delegate: events)
         idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
@@ -331,10 +344,11 @@ final class OnlineMeetingViewController: UIViewController {
 
         configure(micButton, symbol: "mic.fill", title: "Micro") { [weak self] in self?.toggleMicrophone() }
         configure(cameraButton, symbol: "video.fill", title: "Camera") { [weak self] in self?.toggleCamera() }
+        configure(chatButton, symbol: "bubble.left.and.bubble.right.fill", title: "Chat") { [weak self] in self?.toggleChat() }
         configure(peopleButton, symbol: "person.2.fill", title: "Mọi người") { [weak self] in self?.showPeople() }
         configure(leaveButton, symbol: "phone.down.fill", title: "Rời họp") { [weak self] in self?.leave() }
         leaveButton.backgroundColor = UIColor(red: 0.9, green: 0.19, blue: 0.23, alpha: 1)
-        [micButton, cameraButton, peopleButton, leaveButton].forEach(controls.addArrangedSubview)
+        [micButton, cameraButton, chatButton, peopleButton, leaveButton].forEach(controls.addArrangedSubview)
         controls.distribution = .fillEqually
         controls.spacing = 10
 
@@ -427,6 +441,10 @@ final class OnlineMeetingViewController: UIViewController {
         Task { @MainActor in
             do {
                 try await room.connect(url: join.url, token: join.token)
+                Task { @MainActor [weak self] in
+                    guard let self, let history = try? await MeetingChat.history(token: self.join.token) else { return }
+                    self.addChat(history, countUnread: false)
+                }
                 showStatus(nil, loading: false)
                 await enable(camera: false)
                 await enable(camera: true)
@@ -563,6 +581,57 @@ final class OnlineMeetingViewController: UIViewController {
         }
     }
 
+    // MARK: Chat
+
+    private func addChat(_ incoming: [MeetingChat.Message], countUnread: Bool) {
+        let known = Set(chatMessages.map(\.id))
+        let fresh = incoming.filter { !$0.id.isEmpty && !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        chatMessages = (chatMessages + fresh).sorted { $0.createdAt < $1.createdAt }
+        if countUnread && chatPanel.superview == nil { unreadChat += fresh.count }
+        updateChatButton()
+        chatPanel.show(chatMessages, own: room.localParticipant.identity?.stringValue ?? "")
+    }
+
+    private func updateChatButton() {
+        var text = AttributedString(unreadChat > 0 ? "Chat (\(min(unreadChat, 99)))" : "Chat")
+        text.font = .systemFont(ofSize: 11, weight: .bold)
+        chatButton.configuration?.attributedTitle = text
+        chatButton.backgroundColor = unreadChat > 0 ? UIColor(red: 0.85, green: 0.17, blue: 0.22, alpha: 1) : UIColor.white.withAlphaComponent(0.1)
+    }
+
+    private func toggleChat() {
+        if chatPanel.superview != nil {
+            chatPanel.removeFromSuperview()
+            return
+        }
+        unreadChat = 0
+        updateChatButton()
+        chatPanel.onClose = { [weak self] in self?.chatPanel.removeFromSuperview() }
+        chatPanel.onSend = { [weak self] text, done in
+            guard let self else { return }
+            Task { @MainActor in
+                do {
+                    let sent = try await MeetingChat.send(token: self.join.token, text: text)
+                    self.addChat([sent], countUnread: false)
+                    done(nil)
+                } catch {
+                    done(error.localizedDescription)
+                }
+            }
+        }
+        chatPanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(chatPanel)
+        NSLayoutConstraint.activate([
+            chatPanel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            chatPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            // Rides on top of the keyboard (iOS 15+ keyboard guide).
+            chatPanel.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            chatPanel.heightAnchor.constraint(equalTo: view.safeAreaLayoutGuide.heightAnchor, multiplier: 0.55),
+        ])
+        chatPanel.show(chatMessages, own: room.localParticipant.identity?.stringValue ?? "")
+    }
+
     private func showPeople() {
         let local = room.localParticipant
         let lines = participants.map { person in
@@ -663,5 +732,196 @@ struct OnlineQuickJoinRow: View {
         .padding(10)
         .background(green.opacity(0.1))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+
+/// Chat inside an online meeting: stored by the API and broadcast through
+/// LiveKit (topic below). Authorised by the meeting's own LiveKit token.
+enum MeetingChat {
+    static let topic = "sukavina.chat"
+
+    struct Message: Codable {
+        let id: String
+        let employeeId: String
+        let senderName: String
+        let text: String
+        let createdAt: String
+    }
+
+    private struct ErrorBody: Decodable { let message: String? }
+
+    private static func request(_ method: String, token: String, body: Data? = nil) -> URLRequest? {
+        guard let url = URL(string: "meeting-chat", relativeTo: SukavinaServer.api) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 15
+        request.setValue(token, forHTTPHeaderField: "X-Meeting-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return request
+    }
+
+    static func history(token: String) async throws -> [Message] {
+        guard let request = request("GET", token: token) else { return [] }
+        let (data, response) = try await NetworkSessions.api.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
+        return try JSONDecoder().decode([Message].self, from: data)
+    }
+
+    static func send(token: String, text: String) async throws -> Message {
+        let body = try JSONSerialization.data(withJSONObject: ["text": text, "clientId": UUID().uuidString])
+        guard let request = request("POST", token: token, body: body) else { throw URLError(.badURL) }
+        let (data, response) = try await NetworkSessions.api.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.message ?? "Không gửi được tin nhắn."
+            throw NSError(domain: "MeetingChat", code: status, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        return try JSONDecoder().decode(Message.self, from: data)
+    }
+
+    static func clock(_ createdAt: String) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = formatter.date(from: createdAt) else { return "" }
+        return MeetingPresentation.clock.string(from: date)
+    }
+}
+
+/// The chat sheet over the meeting: messages, a text field and "Gửi".
+private final class MeetingChatPanel: UIView, UITextViewDelegate {
+    var onClose: (() -> Void)?
+    var onSend: ((String, @escaping (String?) -> Void) -> Void)?
+    private let scroll = UIScrollView()
+    private let list = UIStackView()
+    private let input = UITextView()
+    private let sendButton = UIButton(type: .system)
+    private let errorLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.98)
+        layer.cornerRadius = 18
+        layer.masksToBounds = true
+        let title = UILabel()
+        title.text = "Trò chuyện"
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.textColor = .white
+        let close = UIButton(type: .system)
+        close.setTitle("Đóng", for: .normal)
+        close.tintColor = UIColor(red: 1, green: 0.54, blue: 0.57, alpha: 1)
+        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [title, UIView(), close])
+        list.axis = .vertical
+        list.spacing = 6
+        scroll.addSubview(list)
+        input.font = .preferredFont(forTextStyle: .body)
+        input.textColor = .white
+        input.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        input.layer.cornerRadius = 12
+        input.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
+        input.delegate = self
+        sendButton.setTitle("Gửi", for: .normal)
+        sendButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
+        sendButton.tintColor = .white
+        sendButton.backgroundColor = UIColor(red: 0.9, green: 0.19, blue: 0.23, alpha: 1)
+        sendButton.layer.cornerRadius = 12
+        sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
+        errorLabel.font = .preferredFont(forTextStyle: .caption1)
+        errorLabel.textColor = UIColor(red: 1, green: 0.7, blue: 0.72, alpha: 1)
+        errorLabel.numberOfLines = 0
+        errorLabel.isHidden = true
+        let composer = UIStackView(arrangedSubviews: [input, sendButton])
+        composer.spacing = 8
+        composer.alignment = .fill
+        [header, scroll, errorLabel, composer].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
+        list.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            list.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            list.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
+            errorLabel.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
+            errorLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            errorLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            composer.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 4),
+            composer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            composer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            composer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            input.heightAnchor.constraint(equalToConstant: 44),
+            sendButton.widthAnchor.constraint(equalToConstant: 64),
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ messages: [MeetingChat.Message], own: String) {
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if messages.isEmpty {
+            let empty = UILabel()
+            empty.text = "Chưa có tin nhắn. Tin nhắn được lưu lại cho người vào sau."
+            empty.textColor = UIColor(white: 0.62, alpha: 1)
+            empty.font = .preferredFont(forTextStyle: .footnote)
+            empty.numberOfLines = 0
+            empty.textAlignment = .center
+            list.addArrangedSubview(empty)
+            return
+        }
+        for message in messages {
+            let mine = message.employeeId == own
+            let meta = UILabel()
+            meta.text = "\(mine ? "Bạn" : message.senderName) · \(MeetingChat.clock(message.createdAt))"
+            meta.font = .systemFont(ofSize: 11, weight: .bold)
+            meta.textColor = UIColor(white: 0.73, alpha: 1)
+            let body = UILabel()
+            body.text = message.text
+            body.numberOfLines = 0
+            body.textColor = .white
+            body.font = .preferredFont(forTextStyle: .subheadline)
+            let bubble = UIStackView(arrangedSubviews: [meta, body])
+            bubble.axis = .vertical
+            bubble.spacing = 2
+            bubble.isLayoutMarginsRelativeArrangement = true
+            bubble.layoutMargins = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+            bubble.backgroundColor = mine ? UIColor(red: 0.94, green: 0.27, blue: 0.3, alpha: 0.32) : UIColor.white.withAlphaComponent(0.09)
+            bubble.layer.cornerRadius = 14
+            let row = UIStackView(arrangedSubviews: mine ? [UIView(), bubble] : [bubble, UIView()])
+            bubble.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.85).isActive = true
+            list.addArrangedSubview(row)
+        }
+        layoutIfNeeded()
+        let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
+        scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        let current = textView.text as NSString? ?? ""
+        return current.replacingCharacters(in: range, with: text).count <= 2000
+    }
+
+    private func send() {
+        let text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, sendButton.isEnabled else { return }
+        sendButton.isEnabled = false
+        errorLabel.isHidden = true
+        onSend?(text) { [weak self] failure in
+            guard let self else { return }
+            self.sendButton.isEnabled = true
+            if let failure {
+                self.errorLabel.text = failure
+                self.errorLabel.isHidden = false
+            } else {
+                self.input.text = ""
+            }
+        }
     }
 }
