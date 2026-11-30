@@ -1,0 +1,364 @@
+name: Test họp trực tuyến iOS 16, 17, 18, 26, 27
+
+# "Họp trực tuyến" on iOS simulators (AppUITests/OnlineMeetingTests.swift).
+#
+# - Simulated meeting (no sign-in, no network): the meeting screen's DEBUG
+#   preview with made-up colleagues; one UI test per layout (alone, 2 people,
+#   4 and 7 people grids, screen share) covering every screen and control.
+#   iOS 17, 18, 26 and 27 in parallel. iOS 16 gets launch checks only (no
+#   Xcode on GitHub runs UI tests there): the preview with 1, 2, 4 people and
+#   a screen share, still running after 15 s and no crash report.
+# - Live meeting: signs in with the test account (repository secrets
+#   SUKAVINA_TEST_EMPLOYEE_CODE / SUKAVINA_TEST_PASSWORD), books a real
+#   online meeting titled "[Kiểm thử tự động] iOS <version> …" (the server
+#   then sends its test participant "Người thử (máy)"), joins, uses the
+#   controls, leaves and ends it. Like real use: HR gets the usual notice and
+#   the meeting keeps its recording, minutes and history. One iOS version at a
+#   time: the server allows only a few online meetings at once.
+#
+# The app under test is always the Xcode 27 build (Debug, for the preview).
+# This repository is public: screenshots and result bundles stay on the
+# runner; the log names each step only (MEETING: lines).
+
+on:
+  workflow_dispatch:
+    inputs:
+      ios27:
+        description: 'iOS 27'
+        type: boolean
+        default: true
+      ios26:
+        description: 'iOS 26'
+        type: boolean
+        default: true
+      ios18:
+        description: 'iOS 18'
+        type: boolean
+        default: true
+      ios17:
+        description: 'iOS 17'
+        type: boolean
+        default: true
+      ios16:
+        description: 'iOS 16 (launch checks of the simulated meeting)'
+        type: boolean
+        default: true
+      simulated:
+        description: 'Simulated meeting tests'
+        type: boolean
+        default: true
+      live:
+        description: 'Live meeting test (real server, test participant)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-meeting-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Versions to test
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          chosen = {
+              '27': ${{ inputs.ios27 && 'True' || 'False' }},
+              '26': ${{ inputs.ios26 && 'True' || 'False' }},
+              '18': ${{ inputs.ios18 && 'True' || 'False' }},
+              '17': ${{ inputs.ios17 && 'True' || 'False' }},
+          }
+          # Xcode 27's UI testing cannot read iOS 17/18 simulators: there the
+          # test runner comes from Xcode 16.4 and drives the Xcode 27 app.
+          runners = {'27': ('xcode-27', '27'), '26': ('macos-26', '26'), '18': ('macos-15', '16.4'), '17': ('macos-15', '16.4')}
+          include = [{'ios': v, 'runner': runners[v][0], 'xcode': runners[v][1]} for v in ('27', '26', '18', '17') if chosen[v]]
+          print('matrix=' + json.dumps({'include': include}))
+          print('any=' + ('true' if include else 'false'))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  app:
+    name: Xcode 27 simulator app
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build the app with Xcode 27 for the simulator
+        shell: bash
+        run: |
+          set +e
+          XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1)"
+          [ -n "$XCODE_APP" ] && sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcodebuild build \
+            -project apps/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            > "$RUNNER_TEMP/build.log" 2>&1
+          STATUS=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -n 40
+          [ $STATUS -eq 0 ] || exit $STATUS
+          cd "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator"
+          ditto -c -k --keepParent App.app "$GITHUB_WORKSPACE/App-xcode27-sim.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: App-xcode27-sim-meeting
+          path: App-xcode27-sim.zip
+          retention-days: 1
+
+  ios16:
+    name: iOS 16 launch checks (simulated meeting)
+    needs: app
+    if: ${{ inputs.ios16 && inputs.simulated }}
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: App-xcode27-sim-meeting
+
+      - name: Select Xcode 16.4 (simulator runtime download)
+        shell: bash
+        run: |
+          X16="$(ls -d /Applications/Xcode_16.4*.app 2>/dev/null | head -n 1)"
+          [ -n "$X16" ] && sudo xcode-select --switch "$X16/Contents/Developer"
+          xcodebuild -version
+
+      - name: Launch the simulated meeting on iOS 16
+        shell: bash
+        run: |
+          set -uo pipefail
+          SIM=.github/scripts/ios-meeting-sim.sh
+          ditto -x -k App-xcode27-sim.zip .
+          UDID="$(bash "$SIM" create 16 "Meeting iOS 16")" || exit 1
+          bash "$SIM" grant "$UDID"
+          mkdir -p ~/Library/Logs/DiagnosticReports
+          BEFORE="$(date +%s)"
+          xcrun simctl install "$UDID" App.app
+          bash "$SIM" grant "$UDID"
+          FAILED=0
+          N=0
+          for CASE in "1" "2" "4" "3 share"; do
+            N=$((N + 1))
+            PEOPLE="${CASE%% *}"
+            ARGS=(-UITestOnlineMeetingPreview -UITestMeetingAutoJoin -UITestMeetingPeople "$PEOPLE")
+            [ "$CASE" != "${CASE% share}" ] && ARGS+=(-UITestMeetingShare)
+            xcrun simctl terminate "$UDID" net.sukavinagroup.user 2>/dev/null || true
+            LAUNCH="$(xcrun simctl launch "$UDID" net.sukavinagroup.user "${ARGS[@]}")"
+            PID="$(echo "$LAUNCH" | awk -F': ' '{print $2}')"
+            sleep 15
+            xcrun simctl io "$UDID" screenshot "meeting-ios16-$N.png" > /dev/null 2>&1 || true
+            if ps -p "$PID" > /dev/null; then
+              echo "MEETING: step $N iOS 16 simulated meeting ($CASE): running after 15 s"
+            else
+              echo "MEETING: step $N iOS 16 simulated meeting ($CASE): FAILED, not running after 15 s"
+              FAILED=1
+            fi
+          done
+          if ! bash "$SIM" crashes "$BEFORE"; then
+            echo "::error::The app crashed on iOS 16."
+            FAILED=1
+          fi
+          [ $FAILED -eq 0 ] || { echo "::error::iOS 16 launch checks failed."; exit 1; }
+          echo "MEETING: iOS 16 passed (1, 2, 4 people and a screen share)"
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          # The simulated meeting only (made-up names, no account data).
+          name: meeting-ios16
+          path: meeting-ios16-*.png
+          if-no-files-found: ignore
+
+  simulated:
+    name: Simulated meeting iOS ${{ matrix.ios }}
+    needs: [plan, app]
+    if: ${{ inputs.simulated && needs.plan.outputs.any == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    # iOS 17 downloads a 7 GB simulator first.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: App-xcode27-sim-meeting
+
+      - name: Select Xcode ${{ matrix.xcode }} (test runner)
+        shell: bash
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_${{ matrix.xcode }}*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE_APP" ]; then sudo xcode-select --switch "$XCODE_APP/Contents/Developer"; fi
+          xcodebuild -version
+
+      - name: Build the UI tests, then put in the Xcode 27 app
+        shell: bash
+        run: |
+          set +e
+          xcodebuild build-for-testing \
+            -project apps/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            > "$RUNNER_TEMP/build.log" 2>&1
+          STATUS=$?
+          grep -E "error:|TEST BUILD" "$RUNNER_TEMP/build.log" | tail -n 40
+          [ $STATUS -eq 0 ] || exit $STATUS
+          PRODUCTS="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator"
+          rm -rf "$PRODUCTS/App.app"
+          ditto -x -k App-xcode27-sim.zip "$PRODUCTS"
+
+      - name: iOS ${{ matrix.ios }} simulator
+        id: sim
+        shell: bash
+        run: |
+          UDID="$(bash .github/scripts/ios-meeting-sim.sh create "${{ matrix.ios }}" "Meeting iOS ${{ matrix.ios }}")" || exit 1
+          bash .github/scripts/ios-meeting-sim.sh grant "$UDID"
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          bash .github/scripts/ios-meeting-sim.sh grant "$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Simulated meeting tests on iOS ${{ matrix.ios }}
+        shell: bash
+        run: |
+          set +e
+          BEFORE="$(date +%s)"
+          xcodebuild test-without-building \
+            -project apps/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/meeting.xcresult" \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedAlone \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedPrejoinClose \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedTwoPeople \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedFourPeopleGrid \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedSevenPeopleGrid \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedScreenShare \
+            -retry-tests-on-failure -test-iterations 2 \
+            > "$RUNNER_TEMP/test.log" 2>&1
+          STATUS=$?
+          echo "xcodebuild exit status: $STATUS"
+          grep -E "MEETING:|Test Case|error:|TEST EXECUTE|TEST SUCCEEDED|TEST FAILED" "$RUNNER_TEMP/test.log" | tail -n 400
+          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
+            echo "---- xcodebuild output (tail) ----"
+            tail -n 40 "$RUNNER_TEMP/test.log"
+          fi
+          bash .github/scripts/ios-meeting-sim.sh crashes "$BEFORE" || STATUS=1
+          exit $STATUS
+
+  live:
+    name: Live meeting iOS ${{ matrix.ios }}
+    needs: [plan, app]
+    if: ${{ inputs.live && needs.plan.outputs.any == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      # One at a time: the server allows only a few online meetings at once.
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: App-xcode27-sim-meeting
+
+      - name: Check the test account secrets
+        env:
+          CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -z "$CODE" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::Add the repository secrets SUKAVINA_TEST_EMPLOYEE_CODE and SUKAVINA_TEST_PASSWORD."
+            exit 1
+          fi
+
+      - name: Select Xcode ${{ matrix.xcode }} (test runner)
+        shell: bash
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_${{ matrix.xcode }}*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE_APP" ]; then sudo xcode-select --switch "$XCODE_APP/Contents/Developer"; fi
+          xcodebuild -version
+
+      - name: Build the UI tests, then put in the Xcode 27 app
+        shell: bash
+        run: |
+          set +e
+          xcodebuild build-for-testing \
+            -project apps/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            > "$RUNNER_TEMP/build.log" 2>&1
+          STATUS=$?
+          grep -E "error:|TEST BUILD" "$RUNNER_TEMP/build.log" | tail -n 40
+          [ $STATUS -eq 0 ] || exit $STATUS
+          PRODUCTS="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator"
+          rm -rf "$PRODUCTS/App.app"
+          ditto -x -k App-xcode27-sim.zip "$PRODUCTS"
+
+      - name: iOS ${{ matrix.ios }} simulator
+        id: sim
+        shell: bash
+        run: |
+          UDID="$(bash .github/scripts/ios-meeting-sim.sh create "${{ matrix.ios }}" "Live meeting iOS ${{ matrix.ios }}")" || exit 1
+          bash .github/scripts/ios-meeting-sim.sh grant "$UDID"
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          bash .github/scripts/ios-meeting-sim.sh grant "$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Live meeting on iOS ${{ matrix.ios }}
+        env:
+          TEST_RUNNER_SUKAVINA_TEST_EMPLOYEE_CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          TEST_RUNNER_SUKAVINA_TEST_PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD }}
+          TEST_RUNNER_SUKAVINA_MEETING_LIVE: '1'
+          TEST_RUNNER_SUKAVINA_MEETING_IOS: ${{ matrix.ios }}
+        shell: bash
+        run: |
+          set +e
+          BEFORE="$(date +%s)"
+          xcodebuild test-without-building \
+            -project apps/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath "$RUNNER_TEMP/live.xcresult" \
+            -only-testing:AppUITests/OnlineMeetingTests/testLiveMeeting \
+            > "$RUNNER_TEMP/test.log" 2>&1
+          STATUS=$?
+          echo "xcodebuild exit status: $STATUS"
+          grep -E "MEETING:|Test Case|error:|TEST EXECUTE|TEST SUCCEEDED|TEST FAILED" "$RUNNER_TEMP/test.log" | tail -n 300
+          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
+            echo "---- xcodebuild output (tail) ----"
+            tail -n 40 "$RUNNER_TEMP/test.log"
+          fi
+          bash .github/scripts/ios-meeting-sim.sh crashes "$BEFORE" || STATUS=1
+          exit $STATUS

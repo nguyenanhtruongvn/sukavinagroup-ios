@@ -327,6 +327,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/dd" \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
+            -only-testing:AppUITests/CrashWalkTests \
             -retry-tests-on-failure -test-iterations 2 \
             > "$RUNNER_TEMP/test.log" 2>&1
           STATUS=$?
