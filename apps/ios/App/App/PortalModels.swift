@@ -195,6 +195,9 @@ struct MeetingBookingDetails: Codable, Identifiable {
     let isLimitedViewer: Bool?
     /// Online meetings: when it really ended (they have no fixed end).
     let endedAt: String?
+    /// Online meetings: "recording", "processing", "ready", "failed" or nil
+    /// (no minutes, or an older server or cache). See `MeetingMinutes`.
+    let minutesStatus: String?
 
     /// Same names as on `MeetingBooking`; details are fetched one at a time.
     var startDate: Date? { VietnamTime.date(fromISO8601: startsAt) }

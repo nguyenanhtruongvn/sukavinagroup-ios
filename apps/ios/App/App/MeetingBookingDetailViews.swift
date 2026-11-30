@@ -176,6 +176,9 @@ struct MeetingBookingDetailSheet: View {
                             endedAt: currentBooking.endedAt ?? details?.endedAt
                         )
                     }
+                    if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
+                        MeetingMinutesSection(bookingID: details.id, accent: accent)
+                    }
                     Text("Thông tin được đồng bộ theo thời gian thực.")
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center)
                 }

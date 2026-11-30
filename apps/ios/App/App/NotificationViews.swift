@@ -520,6 +520,7 @@ struct NotificationsView: View {
         if type == "system_alert" { return "exclamationmark.triangle.fill" }
         if type == "meeting_room_booking" { return "building.2.badge.plus" }
         if type == "meeting_invite" { return "calendar.badge.clock" }
+        if type == "meeting_minutes" { return "doc.text" }
         if type == "meeting_reminder" { return "bell.badge.fill" }
         if type == "attendance_check_in" { return "arrow.right.to.line.circle.fill" }
         if type == "attendance_check_out" { return "arrow.left.to.line.circle.fill" }
@@ -539,6 +540,7 @@ struct NotificationsView: View {
         if type == "system_alert" { return .orange }
         if type == "meeting_room_booking" { return .teal }
         if type == "meeting_invite" { return .blue }
+        if type == "meeting_minutes" { return .indigo }
         if type == "meeting_reminder" { return .orange }
         if type == "attendance_check_in" { return .green }
         if type == "attendance_check_out" { return .blue }
@@ -787,8 +789,11 @@ private struct MeetingNotificationDetail: View {
         if notification.type == "meeting_room_booking" { return .teal }
         if notification.type == "meeting_reminder" { return .orange }
         if notification.type == "meeting_cancelled" { return .gray }
+        if isMinutes { return .indigo }
         return .blue
     }
+    /// "Biên bản cuộc họp đã sẵn sàng": opens like an invitation, with the minutes.
+    private var isMinutes: Bool { notification.type == "meeting_minutes" }
     private var title: String {
         notification.title
             .replacingOccurrences(of: "Lịch phòng mới: ", with: "")
@@ -831,7 +836,7 @@ private struct MeetingNotificationDetail: View {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(alignment: .top) {
-                            Image(systemName: notification.type == "meeting_reminder" ? "bell.badge.fill" : "calendar.badge.clock")
+                            Image(systemName: notification.type == "meeting_reminder" ? "bell.badge.fill" : isMinutes ? "doc.text" : "calendar.badge.clock")
                                 .font(.title2.bold()).foregroundStyle(.white)
                                 .frame(width: 56, height: 56).background(accent.gradient)
                                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -845,6 +850,8 @@ private struct MeetingNotificationDetail: View {
                                         ? "Lịch phòng mới"
                                     : notification.type == "meeting_cancelled"
                                             ? "Đã hủy"
+                                    : isMinutes
+                                            ? "Biên bản"
                                             : "Lời mời"
                             )
                                 .font(.caption.weight(.bold)).foregroundStyle(accent)
@@ -860,6 +867,8 @@ private struct MeetingNotificationDetail: View {
                                     ? "Lịch họp này đã được hủy"
                                     : notification.type == "meeting_room_booking"
                                         ? "Phòng Nhân sự có quyền xem chi tiết cuộc họp"
+                                    : isMinutes
+                                        ? "Biên bản tự động từ bản ghi âm cuộc họp"
                                     : isOrganizer
                                         ? "Bạn là người tổ chức cuộc họp"
                                         : "Bạn được mời tham dự cuộc họp",
@@ -919,6 +928,8 @@ private struct MeetingNotificationDetail: View {
                                     ? "Đây là lời nhắc trước giờ họp."
                                     : notification.type == "meeting_room_booking"
                                         ? "Một lịch phòng họp mới vừa được tạo."
+                                    : isMinutes
+                                        ? "Biên bản cuộc họp đã sẵn sàng."
                                     : "Lời mời đã được gửi đến bạn."
                         )
                             .font(.subheadline).foregroundStyle(Color(uiColor: .label))
@@ -934,6 +945,10 @@ private struct MeetingNotificationDetail: View {
                             startDate: startDate,
                             endedAt: currentScheduleBooking?.endedAt ?? details.endedAt
                         )
+                    }
+
+                    if let details, MeetingMinutesText.showsSection(isOnlineRoom: details.room.online, minutesStatus: details.minutesStatus) {
+                        MeetingMinutesSection(bookingID: details.id, accent: accent)
                     }
 
                     if isEndingSoonReminder, let details, isOrganizer {
@@ -964,7 +979,9 @@ private struct MeetingNotificationDetail: View {
                 }
                 isLoading = details == nil
 
-                if let loadedDetails = await session.meetingBookingDetails(id: id) {
+                // The minutes just became ready: the cached details may still
+                // say "processing".
+                if let loadedDetails = await session.meetingBookingDetails(id: id, forceRefresh: isMinutes) {
                     details = loadedDetails
                     if let meetingDate = loadedDetails.startDate {
                         Task {

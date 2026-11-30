@@ -2878,7 +2878,8 @@ final class SessionStore: ObservableObject {
             employee: current.employee,
             participants: current.participants,
             isLimitedViewer: current.isLimitedViewer,
-            endedAt: booking.endedAt ?? current.endedAt
+            endedAt: booking.endedAt ?? current.endedAt,
+            minutesStatus: current.minutesStatus
         )
         meetingDetailsCache[booking.id] = MeetingDetailsMemoryEntry(
             savedAt: Date(),

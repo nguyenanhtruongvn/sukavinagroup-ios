@@ -18,6 +18,7 @@
 		FC0000000000000000000A20 /* Shared/MeetingRoomAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000A10 /* Shared/MeetingRoomAvailability.swift */; };
 		FC0000000000000000000B20 /* Shared/MeetingSharedRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000B10 /* Shared/MeetingSharedRules.swift */; };
 		FC0000000000000000000C20 /* Shared/RequestFormRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000C10 /* Shared/RequestFormRules.swift */; };
+		FC0000000000000000000D20 /* Shared/MeetingMinutes.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000D10 /* Shared/MeetingMinutes.swift */; };
 		FC0000000000000000000720 /* Shared/AttendanceMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000710 /* Shared/AttendanceMetrics.swift */; };
 		FC0000000000000000000820 /* Shared/SukavinaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000810 /* Shared/SukavinaServer.swift */; };
 		FC0000000000000000000830 /* Shared/SukavinaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000810 /* Shared/SukavinaServer.swift */; };
@@ -43,6 +44,7 @@
 		D40000000000000000000007 /* EmployeeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000107 /* EmployeeViews.swift */; };
 		E17000000000000000000001 /* LegacyMeetingRoomsUIKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17000000000000000000101 /* LegacyMeetingRoomsUIKit.swift */; };
 		F1A000000000000000000001 /* OnlineMeeting.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000101 /* OnlineMeeting.swift */; };
+		F1A000000000000000000003 /* MeetingMinutesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000102 /* MeetingMinutesViews.swift */; };
 		F1A000000000000000000002 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = F1A000000000000000000301 /* LiveKit */; };
 		D40000000000000000000008 /* RequestViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000108 /* RequestViews.swift */; };
 		D40000000000000000000009 /* NotificationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000109 /* NotificationViews.swift */; };
@@ -148,6 +150,7 @@
 		FC0000000000000000000A10 /* Shared/MeetingRoomAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/MeetingRoomAvailability.swift; sourceTree = "<group>"; };
 		FC0000000000000000000B10 /* Shared/MeetingSharedRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/MeetingSharedRules.swift; sourceTree = "<group>"; };
 		FC0000000000000000000C10 /* Shared/RequestFormRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RequestFormRules.swift; sourceTree = "<group>"; };
+		FC0000000000000000000D10 /* Shared/MeetingMinutes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/MeetingMinutes.swift; sourceTree = "<group>"; };
 		FC0000000000000000000710 /* Shared/AttendanceMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/AttendanceMetrics.swift; sourceTree = "<group>"; };
 		FC0000000000000000000810 /* Shared/SukavinaServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SukavinaServer.swift; sourceTree = "<group>"; };
 		FC0000000000000000000910 /* Shared/PasswordPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PasswordPolicy.swift; sourceTree = "<group>"; };
@@ -171,6 +174,7 @@
 		D40000000000000000000107 /* EmployeeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmployeeViews.swift; sourceTree = "<group>"; };
 		E17000000000000000000101 /* LegacyMeetingRoomsUIKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyMeetingRoomsUIKit.swift; sourceTree = "<group>"; };
 		F1A000000000000000000101 /* OnlineMeeting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineMeeting.swift; sourceTree = "<group>"; };
+		F1A000000000000000000102 /* MeetingMinutesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingMinutesViews.swift; sourceTree = "<group>"; };
 		D40000000000000000000108 /* RequestViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequestViews.swift; sourceTree = "<group>"; };
 		D40000000000000000000109 /* NotificationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationViews.swift; sourceTree = "<group>"; };
 		D4000000000000000000010A /* ProfileViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileViews.swift; sourceTree = "<group>"; };
@@ -296,6 +300,7 @@
 				FC0000000000000000000A10 /* Shared/MeetingRoomAvailability.swift */,
 				FC0000000000000000000B10 /* Shared/MeetingSharedRules.swift */,
 				FC0000000000000000000C10 /* Shared/RequestFormRules.swift */,
+				FC0000000000000000000D10 /* Shared/MeetingMinutes.swift */,
 				FC0000000000000000000710 /* Shared/AttendanceMetrics.swift */,
 				FC0000000000000000000810 /* Shared/SukavinaServer.swift */,
 				FC0000000000000000000910 /* Shared/PasswordPolicy.swift */,
@@ -312,6 +317,7 @@
 				FA0000000000000000000110 /* VietnamTime.swift */,
 				E17000000000000000000101 /* LegacyMeetingRoomsUIKit.swift */,
 				F1A000000000000000000101 /* OnlineMeeting.swift */,
+				F1A000000000000000000102 /* MeetingMinutesViews.swift */,
 				D40000000000000000000108 /* RequestViews.swift */,
 				D40000000000000000000109 /* NotificationViews.swift */,
 				D4000000000000000000010A /* ProfileViews.swift */,
@@ -558,6 +564,7 @@
 				FC0000000000000000000A20 /* Shared/MeetingRoomAvailability.swift in Sources */,
 				FC0000000000000000000B20 /* Shared/MeetingSharedRules.swift in Sources */,
 				FC0000000000000000000C20 /* Shared/RequestFormRules.swift in Sources */,
+				FC0000000000000000000D20 /* Shared/MeetingMinutes.swift in Sources */,
 				FC0000000000000000000720 /* Shared/AttendanceMetrics.swift in Sources */,
 				FC0000000000000000000820 /* Shared/SukavinaServer.swift in Sources */,
 				FC0000000000000000000920 /* Shared/PasswordPolicy.swift in Sources */,
@@ -574,6 +581,7 @@
 				FA0000000000000000000120 /* VietnamTime.swift in Sources */,
 				E17000000000000000000001 /* LegacyMeetingRoomsUIKit.swift in Sources */,
 				F1A000000000000000000001 /* OnlineMeeting.swift in Sources */,
+				F1A000000000000000000003 /* MeetingMinutesViews.swift in Sources */,
 				D40000000000000000000008 /* RequestViews.swift in Sources */,
 				D40000000000000000000009 /* NotificationViews.swift in Sources */,
 				D4000000000000000000000A /* ProfileViews.swift in Sources */,

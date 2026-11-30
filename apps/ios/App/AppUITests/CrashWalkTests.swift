@@ -70,6 +70,14 @@ final class CrashWalkTests: XCTestCase {
                 close()
             }
         }
+        // "Ngồi cùng phòng" only mutes this device (no meeting in the
+        // preview): on, then off again.
+        if tapIfPresent("Thêm"), tapIfPresent("Ngồi cùng phòng") {
+            check("Họp trực tuyến: Ngồi cùng phòng bật")
+            if tapIfPresent("Thêm"), tapIfPresent("Ngồi cùng phòng") {
+                check("Họp trực tuyến: Ngồi cùng phòng tắt")
+            }
+        }
         if tapIfPresent("Thêm"), tapIfPresent("Thiết bị") {
             check("Họp trực tuyến: Thiết bị")
             close()
