@@ -52,7 +52,7 @@ enum OnlineMeetingRules {
     static let joinEarly: TimeInterval = 15 * 60
 
     /// Online meetings have no fixed end: open until ended, at most this long.
-    static let maxDuration: TimeInterval = 12 * 60 * 60
+    static let maxDuration: TimeInterval = OnlineMeetingTime.maxDuration
 
     /// nil when "Tham gia" works now, otherwise why not. The booked end is
     /// only planned: the meeting runs until ended (`endedAt`), as the API.

@@ -34,6 +34,28 @@ final class OnlineMeetingTimeTests: XCTestCase {
         XCTAssertEqual(OnlineMeetingTime.detailRange(startsAt: start, endsAt: end, online: true, endedAt: ended), "09:00 – 10:12")
     }
 
+    func testMyMeetingsGrouping() throws {
+        let startDate = try XCTUnwrap(VietnamTime.date(fromISO8601: start))
+        let planned = try XCTUnwrap(VietnamTime.date(fromISO8601: end))
+        let afterPlan = startDate.addingTimeInterval(2 * 3600)
+        // A room: over at its end.
+        XCTAssertTrue(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: false, endedAt: nil, now: startDate))
+        XCTAssertFalse(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: false, endedAt: nil, now: planned))
+        // Online: still running after the hidden planned end…
+        XCTAssertTrue(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: true, endedAt: nil, now: afterPlan))
+        XCTAssertTrue(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: true, endedAt: " ", now: afterPlan))
+        // …until ended, or 12 hours after the start.
+        XCTAssertFalse(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: true, endedAt: ended, now: afterPlan))
+        XCTAssertTrue(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: true, endedAt: nil, now: startDate.addingTimeInterval(12 * 3600 - 1)))
+        XCTAssertFalse(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: true, endedAt: nil, now: startDate.addingTimeInterval(12 * 3600)))
+        // Not started yet: upcoming.
+        XCTAssertTrue(OnlineMeetingTime.isUpcoming(start: startDate, end: planned, online: true, endedAt: nil, now: startDate.addingTimeInterval(-600)))
+
+        XCTAssertEqual(OnlineMeetingTime.groupChangeDate(start: startDate, end: planned, online: false, endedAt: nil), planned)
+        XCTAssertEqual(OnlineMeetingTime.groupChangeDate(start: startDate, end: planned, online: true, endedAt: nil), startDate.addingTimeInterval(12 * 3600))
+        XCTAssertNil(OnlineMeetingTime.groupChangeDate(start: startDate, end: planned, online: true, endedAt: ended))
+    }
+
     func testUnparsableTimeKeepsItsClockPart() {
         XCTAssertEqual(OnlineMeetingTime.clock("2026-12-01T09:30"), "09:30")
     }

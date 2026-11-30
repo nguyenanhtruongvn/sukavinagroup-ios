@@ -129,6 +129,27 @@ enum OnlineMeetingTime {
     /// Sent as `endsAt` when booking an online room.
     static let plannedMinutes = 60
 
+    /// The server's cap: an online meeting not ended by then is over.
+    static let maxDuration: TimeInterval = 12 * 60 * 60
+
+    /// "Sắp tới" (upcoming or running) vs "Đã qua" in My meetings. A room:
+    /// until its end. Online: until `endedAt` is set or 12 hours after the
+    /// start, never the hidden planned end. Same rule on Android.
+    static func isUpcoming(start: Date?, end: Date?, online: Bool, endedAt: String?, now: Date) -> Bool {
+        guard online else { return !MeetingBookingTime.hasEnded(end: end, now: now) }
+        if let endedAt, !endedAt.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        guard let start else { return !MeetingBookingTime.hasEnded(end: end, now: now) }
+        return now < start.addingTimeInterval(maxDuration)
+    }
+
+    /// When `isUpcoming` can next change by itself (for redrawing): the end
+    /// for a room, start + 12 h for an online meeting still running.
+    static func groupChangeDate(start: Date?, end: Date?, online: Bool, endedAt: String?) -> Date? {
+        guard online else { return end }
+        if let endedAt, !endedAt.trimmingCharacters(in: .whitespaces).isEmpty { return nil }
+        return start.map { $0.addingTimeInterval(maxDuration) } ?? end
+    }
+
     static func plannedEnd(start: Date) -> Date {
         start.addingTimeInterval(Double(plannedMinutes * 60))
     }

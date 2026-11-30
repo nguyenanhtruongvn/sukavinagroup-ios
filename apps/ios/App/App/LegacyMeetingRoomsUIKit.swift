@@ -2905,11 +2905,17 @@ private final class LegacyMyMeetingsController: UIViewController {
     required init?(coder: NSCoder) { nil }
 
     private var meetings: [MeetingBooking] {
-        session.meetings.bookings
+        let online = Set(session.meetingRooms.filter(\.online).map(\.id))
+        let now = Date()
+        return session.meetings.bookings
             .filter { $0.isMine ?? false }
             .filter { meeting in
-                // Same boundary as the iOS 18+ sheet: ended at its end time.
-                let upcoming = MeetingDetailRules.isUpcoming(end: meeting.endDate, now: Date())
+                // Same boundary as the iOS 18+ sheet: a room until its end, an
+                // online meeting until ended or 12 hours (`OnlineMeetingTime`).
+                let upcoming = OnlineMeetingTime.isUpcoming(
+                    start: meeting.startDate, end: meeting.endDate,
+                    online: online.contains(meeting.roomId), endedAt: meeting.endedAt, now: now
+                )
                 return showsUpcoming ? upcoming : !upcoming
             }
             .sorted { $0.startsAt < $1.startsAt }

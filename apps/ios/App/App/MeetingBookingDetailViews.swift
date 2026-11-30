@@ -430,12 +430,29 @@ struct MyMeetingsSheet: View {
         meetingStore.bookings.filter { $0.isMine ?? false }
     }
 
+    private var onlineRoomIDs: Set<String> {
+        Set(meetingStore.rooms.filter(\.online).map(\.id))
+    }
+
     /// The meetings of the chosen tab at `now` (bookings are already sorted).
     private func meetings(at now: Date) -> [MeetingBooking] {
-        myBookings.filter { meeting in
-            // Same boundary as the iOS 17 UIKit list (`MeetingDetailRules`).
-            let upcoming = MeetingDetailRules.isUpcoming(end: meeting.endDate, now: now)
+        let online = onlineRoomIDs
+        return myBookings.filter { meeting in
+            // Same boundary as the iOS 17 UIKit list: a room until its end,
+            // an online meeting until ended or 12 hours (`OnlineMeetingTime`).
+            let upcoming = OnlineMeetingTime.isUpcoming(
+                start: meeting.startDate, end: meeting.endDate,
+                online: online.contains(meeting.roomId), endedAt: meeting.endedAt, now: now
+            )
             return showsUpcoming ? upcoming : !upcoming
+        }
+    }
+
+    /// When a meeting moves from "Sắp tới" to "Đã qua" by itself.
+    private var groupChangeDates: [Date?] {
+        let online = onlineRoomIDs
+        return myBookings.map {
+            OnlineMeetingTime.groupChangeDate(start: $0.startDate, end: $0.endDate, online: online.contains($0.roomId), endedAt: $0.endedAt)
         }
     }
 
@@ -452,7 +469,7 @@ struct MyMeetingsSheet: View {
                 ScrollView(showsIndicators: false) {
                     // A meeting moves from "Sắp tới" to "Đã qua" when it
                     // ends: redraw exactly then.
-                    TimelineView(.explicit(upcomingDates(myBookings.map(\.endDate)))) { _ in
+                    TimelineView(.explicit(upcomingDates(groupChangeDates))) { _ in
                         // Scheduled deadlines only trigger rendering; the
                         // current instant determines upcoming versus past.
                         let shown = meetings(at: Date())
