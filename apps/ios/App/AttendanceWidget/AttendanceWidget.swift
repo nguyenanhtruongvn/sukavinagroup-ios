@@ -556,14 +556,23 @@ private struct MeetingLiveActivityWidget: Widget {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .layoutPriority(1)
 
-                            Text(timerInterval: meetingCountdown(context), countsDown: true)
-                                .font(.system(size: 13, weight: .bold))
-                                .monospacedDigit()
-                                .foregroundStyle(accent)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                                .frame(width: 46, alignment: .trailing)
-                                .layoutPriority(2)
+                            if context.attributes.online {
+                                // No planned end online: no countdown.
+                                Image(systemName: "video.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(accent)
+                                    .frame(width: 46, alignment: .trailing)
+                                    .layoutPriority(2)
+                            } else {
+                                Text(timerInterval: meetingCountdown(context), countsDown: true)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(accent)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.78)
+                                    .frame(width: 46, alignment: .trailing)
+                                    .layoutPriority(2)
+                            }
                         }
 
                         HStack(spacing: 8) {
@@ -574,14 +583,22 @@ private struct MeetingLiveActivityWidget: Widget {
                                 .lineLimit(1)
                                 .frame(width: 40, alignment: .leading)
 
-                            ProgressView(
-                                timerInterval: meetingCountdown(context),
-                                countsDown: false
-                            )
-                            .progressViewStyle(.linear)
-                            .labelsHidden()
-                            .tint(accent)
-                            .frame(maxWidth: .infinity)
+                            if context.attributes.online {
+                                Text("Họp trực tuyến")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.7))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                ProgressView(
+                                    timerInterval: meetingCountdown(context),
+                                    countsDown: false
+                                )
+                                .progressViewStyle(.linear)
+                                .labelsHidden()
+                                .tint(accent)
+                                .frame(maxWidth: .infinity)
+                            }
                         }
                     }
                     .frame(maxWidth: 270)
@@ -597,14 +614,21 @@ private struct MeetingLiveActivityWidget: Widget {
                     .frame(width: 10, height: 10, alignment: .center)
                     .padding(.leading, 2)
             } compactTrailing: {
-                // Keep the countdown complete while avoiding unnecessary width.
-                Text(timerInterval: meetingCountdown(context), countsDown: true)
-                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                    .monospacedDigit()
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.76)
-                    .frame(width: 30, alignment: .trailing)
+                if context.attributes.online {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(accent)
+                        .frame(width: 30, alignment: .trailing)
+                } else {
+                    // Keep the countdown complete while avoiding unnecessary width.
+                    Text(timerInterval: meetingCountdown(context), countsDown: true)
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .monospacedDigit()
+                        .foregroundStyle(accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                        .frame(width: 30, alignment: .trailing)
+                }
             } minimal: {
                 Image(systemName: "person.3.fill")
                     .font(.system(size: 9, weight: .bold))
@@ -629,11 +653,20 @@ private struct MeetingLiveActivityView: View {
                     Text(context.attributes.roomName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(context.state.endsAt, style: .time)
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.red)
+                if context.attributes.online {
+                    // Online meetings have no planned end: only the start.
+                    Text("Bắt đầu \(VietnamTime.clock.string(from: context.attributes.startsAt))")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.red)
+                } else {
+                    Text(context.state.endsAt, style: .time)
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.red)
+                }
             }
-            MeetingLiveActivityTimeline(context: context)
+            if !context.attributes.online {
+                MeetingLiveActivityTimeline(context: context)
+            }
             MeetingLiveActivityControls(context: context)
         }
         .padding(.horizontal, 18)
@@ -658,7 +691,7 @@ private struct MeetingLiveActivityControls: View {
     var body: some View {
         if context.state.isConfirmingEnd {
             EndConfirmationControls(context: context)
-        } else if context.state.isChoosingExtension {
+        } else if context.state.isChoosingExtension && !context.attributes.online {
             ExtensionConfirmationControls(context: context)
         } else {
             InitialMeetingControls(context: context)
@@ -676,7 +709,7 @@ private struct InitialMeetingControls: View {
                     .liveActivityActionStyle(fill: Color(red: 0.93, green: 0.17, blue: 0.23), foreground: .white)
             }
             .buttonStyle(.plain)
-            if context.attributes.maximumExtensionMinutes >= 5 {
+            if !context.attributes.online && context.attributes.maximumExtensionMinutes >= 5 {
                 Button(intent: StartMeetingExtensionIntent(bookingID: context.attributes.bookingID)) {
                     Label("Gia hạn", systemImage: "clock.badge.plus")
                         .liveActivityActionStyle(fill: Color(red: 0.10, green: 0.39, blue: 0.64), foreground: .white)

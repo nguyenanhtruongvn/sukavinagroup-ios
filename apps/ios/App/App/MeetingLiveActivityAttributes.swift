@@ -51,4 +51,10 @@ struct MeetingLiveActivityAttributes: ActivityAttributes {
     let startsAt: Date
     let maximumExtensionMinutes: Int
     let extensionLimitReason: String
+    /// An online room ("Họp trực tuyến"): no planned end, so no end time,
+    /// countdown or extension. Optional: older activities and push-to-start
+    /// payloads without it decode as nil (a physical room).
+    var isOnline: Bool? = nil
+
+    var online: Bool { isOnline == true }
 }

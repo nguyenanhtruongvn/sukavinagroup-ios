@@ -63,6 +63,8 @@ struct MeetingScheduleLabelPlacement: Identifiable {
 struct MeetingTimeline: View {
     let bookings: [MeetingBooking]
     let date: Date
+    /// Online room: labels show only the start (no planned end).
+    var online = false
     let onSelect: (MeetingBooking) -> Void
 
     private let firstHour = 6
@@ -136,6 +138,7 @@ struct MeetingTimeline: View {
 
                 MeetingScheduleLabelsOverlay(
                     placements: labelPlacements,
+                    online: online,
                     onSelect: onSelect
                 )
                 .frame(maxWidth: .infinity)
@@ -258,6 +261,7 @@ enum MeetingTimelinePalette {
 
 struct MeetingScheduleLabelsOverlay: View {
     let placements: [MeetingScheduleLabelPlacement]
+    var online = false
     let onSelect: (MeetingBooking) -> Void
 
     var body: some View {
@@ -302,7 +306,8 @@ struct MeetingScheduleLabelsOverlay: View {
                     MeetingScheduleLabel(
                         booking: placement.booking,
                         style: placement.style,
-                        width: geometry.width
+                        width: geometry.width,
+                        online: online
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .onTapGesture {
@@ -487,6 +492,7 @@ struct MeetingScheduleLabel: View {
     let booking: MeetingBooking
     let style: MeetingTimelineBookingStyle
     let width: CGFloat
+    var online = false
 
     var body: some View {
         HStack(spacing: 7) {
@@ -503,7 +509,7 @@ struct MeetingScheduleLabel: View {
 
             Spacer(minLength: 2)
 
-            Text(MeetingPresentation.range(booking))
+            Text(MeetingPresentation.range(booking, online: online))
                 .font(.system(size: 9, weight: .medium).monospacedDigit())
                 .foregroundStyle(style.meta)
                 .lineLimit(1)
