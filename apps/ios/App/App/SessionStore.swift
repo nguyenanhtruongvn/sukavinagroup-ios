@@ -3103,7 +3103,10 @@ final class SessionStore: ObservableObject {
         isWorking = true
         defer { isWorking = false }
         do {
-            let end = start.addingTimeInterval(Double(duration) * 60)
+            // Online rooms have no duration (newer servers ignore endsAt for
+            // them); older servers still need one, so send the 60-minute plan.
+            let minutes = OnlineMeetingTime.bookedMinutes(online: room.online, chosen: duration)
+            let end = start.addingTimeInterval(Double(minutes) * 60)
             let body = CreateMeetingBookingBody(
                 roomId: room.id,
                 startsAt: VietnamTime.iso8601String(from: start),

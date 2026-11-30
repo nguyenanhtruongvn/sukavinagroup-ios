@@ -825,6 +825,30 @@ private struct MeetingNotificationDetail: View {
     private var endDate: Date? {
         effectiveEndsAt.flatMap { MeetingPresentation.date(from: $0) }
     }
+    /// "09:00 – 10:00"; an online meeting has no planned end: its start, and
+    /// the real end once it has ended.
+    private func timeText(_ details: MeetingBookingDetails) -> String {
+        if details.room.online {
+            return OnlineMeetingTime.detailRange(
+                startsAt: details.startsAt, endsAt: details.endsAt, online: true,
+                endedAt: currentScheduleBooking?.endedAt ?? details.endedAt
+            )
+        }
+        return MeetingPresentation.range(
+            MeetingBooking(
+                id: details.id,
+                roomId: details.roomId,
+                startsAt: details.startsAt,
+                endsAt: effectiveEndsAt ?? details.endsAt,
+                title: details.title,
+                attendeeCount: details.attendeeCount,
+                status: currentScheduleBooking?.status ?? details.status,
+                isMine: true,
+                isOwner: isOrganizer,
+                organizerName: nil
+            )
+        )
+    }
     private var isOrganizer: Bool {
         guard let details, let employeeCode = session.profile?.employeeCode else { return false }
         return details.employee.employeeCode.caseInsensitiveCompare(employeeCode) == .orderedSame
@@ -889,20 +913,7 @@ private struct MeetingNotificationDetail: View {
                                 Label(details.room.name, systemImage: "building.2.fill").font(.headline)
                             }
                             Label(
-                                MeetingPresentation.range(
-                                    MeetingBooking(
-                                        id: details.id,
-                                        roomId: details.roomId,
-                                        startsAt: details.startsAt,
-                                        endsAt: effectiveEndsAt ?? details.endsAt,
-                                        title: details.title,
-                                        attendeeCount: details.attendeeCount,
-                                        status: currentScheduleBooking?.status ?? details.status,
-                                        isMine: true,
-                                        isOwner: isOrganizer,
-                                        organizerName: nil
-                                    )
-                                ),
+                                timeText(details),
                                 systemImage: "clock.fill"
                             )
                             .font(.subheadline)
@@ -956,7 +967,9 @@ private struct MeetingNotificationDetail: View {
                             bookingID: details.id,
                             roomId: details.roomId,
                             roomName: details.room.name,
-                            endDate: endDate
+                            endDate: endDate,
+                            isOnline: details.room.online,
+                            endedAt: currentScheduleBooking?.endedAt ?? details.endedAt
                         )
                     }
 

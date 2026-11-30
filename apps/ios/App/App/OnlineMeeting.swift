@@ -712,14 +712,6 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         ])
     }
 
-    private static func parseDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
-    }
-
     // MARK: Connection
 
     private func showStatus(_ text: String?, loading: Bool) {
@@ -869,7 +861,8 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         peopleSheet?.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: local.identity?.stringValue ?? "")
     }
 
-    /// "● 05:12 · dự kiến kết thúc 12:10": time since you joined, planned end.
+    /// "● 05:12": time since you joined. Online meetings have no planned
+    /// end (they run until the organiser ends them), so none is shown.
     private func updateClock() {
         var parts: [String] = []
         if let joinedAt {
@@ -877,9 +870,6 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             parts.append(seconds >= 3600
                 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
                 : String(format: "%02d:%02d", seconds / 60, seconds % 60))
-        }
-        if let ends = join.endsAt.flatMap(Self.parseDate) {
-            parts.append("dự kiến kết thúc \(MeetingPresentation.clock.string(from: ends))")
         }
         let text = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: MeetingStyle.red, .font: subtitleLabel.font as Any])
         text.append(NSAttributedString(string: parts.joined(separator: " · "), attributes: [.foregroundColor: MeetingStyle.secondaryText, .font: subtitleLabel.font as Any]))
@@ -1341,7 +1331,7 @@ enum OnlineMeetingCard {
 
     static func status(_ booking: MeetingBooking, now: Date) -> String {
         let live = (booking.startDate ?? now) <= now
-        return "\(live ? "Đang diễn ra" : "Sắp bắt đầu") · \(MeetingPresentation.range(booking))"
+        return "\(live ? "Đang diễn ra" : "Sắp bắt đầu") · \(MeetingPresentation.range(booking, online: true))"
     }
 }
 
@@ -1361,7 +1351,7 @@ struct OnlineQuickJoinRow: View {
                     Text((booking.startDate ?? now) <= now ? "Đang diễn ra" : "Sắp bắt đầu")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(AppTheme.text(green))
-                    Text(MeetingPresentation.range(booking))
+                    Text(MeetingPresentation.range(booking, online: true))
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                 }

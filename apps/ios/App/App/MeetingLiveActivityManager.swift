@@ -15,6 +15,8 @@ enum MeetingLiveActivityManager {
               let endsAt = date(userInfo["ends_at"] as? String),
               let startsAt = date(userInfo["starts_at"] as? String),
               endsAt > Date() else { return nil }
+        // An online meeting has no planned end: no "ending soon" card for it.
+        if flag(userInfo["online"]) || flag(userInfo["is_online"]) { return nil }
 
         // iOS 17.2+ receives the same warning through ActivityKit
         // Push-to-Start. Creating another Activity from the ordinary APNs
@@ -62,6 +64,13 @@ enum MeetingLiveActivityManager {
                 ConnectionDiagnostics.record("Meeting Live Activity failed: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// "true"/"1" strings (APNs custom keys) or a JSON boolean.
+    private static func flag(_ value: Any?) -> Bool {
+        if let bool = value as? Bool { return bool }
+        if let text = value as? String { return text == "true" || text == "1" }
+        return false
     }
 
     static func update(bookingID: String, endsAt: Date) {

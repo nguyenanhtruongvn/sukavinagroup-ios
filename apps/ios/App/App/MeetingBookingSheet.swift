@@ -332,40 +332,51 @@ struct MeetingBookingSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 // Hours and minutes of the wheels are the length: 01:30 is
-                // 1 giờ 30 phút; 5-minute steps, 00:05 to 08:00.
-                bookingTile(
-                    title: "Thời lượng",
-                    value: DurationClock.title(minutes: durationMinutes),
-                    icon: "timer"
-                )
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .overlay(DatePopoverButton(
-                    selection: durationClock,
-                    minuteInterval: MeetingBookingTime.minuteStep,
-                    minimum: DurationClock.date(
-                        forMinutes: MeetingBookingTime.durationRange.lowerBound,
-                        calendar: VietnamTime.calendar
-                    ),
-                    maximum: DurationClock.date(
-                        forMinutes: MeetingBookingTime.durationRange.upperBound,
-                        calendar: VietnamTime.calendar
-                    ),
-                    accessibilityLabel: "Thời lượng",
-                    accessibilityValue: DurationClock.title(minutes: durationMinutes)
-                ))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                // 1 giờ 30 phút; 5-minute steps, 00:05 to 08:00. Online
+                // meetings have no duration: they run until ended.
+                if !room.online {
+                    bookingTile(
+                        title: "Thời lượng",
+                        value: DurationClock.title(minutes: durationMinutes),
+                        icon: "timer"
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .overlay(DatePopoverButton(
+                        selection: durationClock,
+                        minuteInterval: MeetingBookingTime.minuteStep,
+                        minimum: DurationClock.date(
+                            forMinutes: MeetingBookingTime.durationRange.lowerBound,
+                            calendar: VietnamTime.calendar
+                        ),
+                        maximum: DurationClock.date(
+                            forMinutes: MeetingBookingTime.durationRange.upperBound,
+                            calendar: VietnamTime.calendar
+                        ),
+                        accessibilityLabel: "Thời lượng",
+                        accessibilityValue: DurationClock.title(minutes: durationMinutes)
+                    ))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
             }
 
             HStack(spacing: 9) {
                 Image(systemName: "clock.arrow.circlepath")
                     .foregroundStyle(Color.red)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Thời gian dự kiến")
-                        .font(.caption)
-                        .foregroundStyle(Color(uiColor: .secondaryLabel))
-                    Text("\(MeetingPresentation.clock.string(from: start)) – \(MeetingPresentation.clock.string(from: endTime))")
-                        .font(.subheadline.weight(.bold).monospacedDigit())
+                    if room.online {
+                        Text(OnlineMeetingTime.startTitle(start))
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                        Text("Họp đến khi người tổ chức kết thúc")
+                            .font(.caption)
+                            .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    } else {
+                        Text("Thời gian dự kiến")
+                            .font(.caption)
+                            .foregroundStyle(Color(uiColor: .secondaryLabel))
+                        Text("\(MeetingPresentation.clock.string(from: start)) – \(MeetingPresentation.clock.string(from: endTime))")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                    }
                 }
                 Spacer()
             }

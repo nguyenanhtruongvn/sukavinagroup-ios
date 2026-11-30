@@ -1022,6 +1022,7 @@ private final class LegacyMeetingScheduleController: UIViewController {
 
     private func reload() {
         // The store's bookings for this room, as MeetingRoomScheduleSheet shows them.
+        timeline.online = room.online
         timeline.update(bookings: session.meetings.bookingsByRoom[room.id] ?? [], day: day)
     }
 
@@ -1173,6 +1174,9 @@ private final class LegacyMeetingTimelineView: UIView {
 
     deinit { minuteTimer?.invalidate() }
 
+    /// Online room: labels show only the start.
+    var online = false
+
     func update(bookings: [MeetingBooking], day: Date) {
         self.bookings = bookings
         self.day = day
@@ -1234,7 +1238,7 @@ private final class LegacyMeetingTimelineView: UIView {
             case .right: geometry = (width - inset - laneWidth, laneWidth)
             }
             addConnector(slot: slot, geometry: geometry, width: width, style: style)
-            let label = LegacyTimelineLabel(booking: slot.item.booking, style: style)
+            let label = LegacyTimelineLabel(booking: slot.item.booking, style: style, online: online)
             label.frame = CGRect(x: geometry.left, y: slot.labelTop, width: geometry.width, height: MeetingScheduleLabelMetrics.height)
             label.addAction(UIAction { [weak self] _ in self?.onSelect(slot.item.booking) }, for: .touchUpInside)
             lanesView.addSubview(label)
@@ -1344,8 +1348,10 @@ private struct LegacyTimelineStyle {
 
 /// One meeting's pill: title · organiser on the left, time range on the right.
 private final class LegacyTimelineLabel: UIControl {
-    init(booking: MeetingBooking, style: LegacyTimelineStyle) {
+    /// `online`: only the start (an online meeting has no planned end).
+    init(booking: MeetingBooking, style: LegacyTimelineStyle, online: Bool) {
         super.init(frame: .zero)
+        let range = MeetingPresentation.range(booking, online: online)
         backgroundColor = style.fill
         layer.cornerRadius = 18
         layer.cornerCurve = .continuous
@@ -1367,7 +1373,7 @@ private final class LegacyTimelineLabel: UIControl {
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let time = UILabel()
-        time.text = MeetingPresentation.range(booking)
+        time.text = range
         time.font = .monospacedSystemFont(ofSize: 9, weight: .medium)
         time.textColor = style.meta
         time.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1387,8 +1393,8 @@ private final class LegacyTimelineLabel: UIControl {
         isAccessibilityElement = true
         accessibilityTraits = booking.id.isEmpty ? .staticText : .button
         accessibilityLabel = booking.id.isEmpty
-            ? "Khung giờ đã được đặt, \(MeetingPresentation.range(booking))"
-            : "Xem chi tiết cuộc họp \(booking.title.isEmpty ? "đã có lịch" : booking.title), \(MeetingPresentation.range(booking))"
+            ? "Khung giờ đã được đặt, \(range)"
+            : "Xem chi tiết cuộc họp \(booking.title.isEmpty ? "đã có lịch" : booking.title), \(range)"
     }
     required init?(coder: NSCoder) { nil }
     // An explicit shadow path: without it Core Animation renders the
@@ -1616,10 +1622,12 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
         // not hand over to the time bubble).
         configureStartTimePicker()
         configureDurationPicker()
+        // Online meetings have no duration: they run until ended.
         let tiles = UIStackView(arrangedSubviews: [
             makeTile(title: "Bắt đầu", icon: "clock.fill", valueLabel: startValueLabel, control: startTileControl),
+        ] + (room.online ? [] : [
             makeTile(title: "Thời lượng", icon: "timer", valueLabel: durationValueLabel, control: durationTileControl),
-        ])
+        ]))
         tiles.spacing = 10
         tiles.distribution = .fillEqually
         card.addArrangedSubview(tiles)
@@ -1630,7 +1638,9 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
         clockIcon.setContentHuggingPriority(.required, for: .horizontal)
         let expectedTitle = label("Thời gian dự kiến", style: .caption1, color: .secondaryLabel)
         expectedLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .bold)
-        let expectedTexts = UIStackView(arrangedSubviews: [expectedTitle, expectedLabel])
+        let untilEnded = label("Họp đến khi người tổ chức kết thúc", style: .caption1, color: .secondaryLabel)
+        // Online: "Bắt đầu 09:00" over the note, no planned end.
+        let expectedTexts = UIStackView(arrangedSubviews: room.online ? [expectedLabel, untilEnded] : [expectedTitle, expectedLabel])
         expectedTexts.axis = .vertical
         expectedTexts.spacing = 1
         let expected = UIStackView(arrangedSubviews: [clockIcon, expectedTexts, UIView()])
@@ -1747,7 +1757,9 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
         startValueLabel.text = MeetingPresentation.clock.string(from: start)
         startTileControl.accessibilityValue = startValueLabel.text
         renderDuration()
-        expectedLabel.text = "\(MeetingPresentation.clock.string(from: start)) – \(MeetingPresentation.clock.string(from: endTime))"
+        expectedLabel.text = room.online
+            ? OnlineMeetingTime.startTitle(start)
+            : "\(MeetingPresentation.clock.string(from: start)) – \(MeetingPresentation.clock.string(from: endTime))"
         renderInvitees()
     }
 
@@ -2516,7 +2528,7 @@ private final class LegacyMeetingDetailController: UIViewController {
     private var bookingState: String {
         let next = nextBooking
         return [
-            current.startsAt, current.endsAt, current.status, current.title, "\(current.attendeeCount)",
+            current.startsAt, current.endsAt, current.status, current.title, "\(current.attendeeCount)", current.endedAt ?? "",
             next?.id ?? "", next?.startsAt ?? "", next?.title ?? "",
         ].joined(separator: "|")
     }
@@ -2537,12 +2549,21 @@ private final class LegacyMeetingDetailController: UIViewController {
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
         content.addArrangedSubview(heroCard())
 
-        var time: [UIView] = [
-            label(MeetingPresentation.range(current), font: .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)),
-            label(dateTitle, style: .subheadline, color: .secondaryLabel),
-        ]
+        let timeFont = UIFont.monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+        var time: [UIView] = []
+        if displayedRoom.online {
+            // No planned end online: the start, and the real end once ended.
+            time.append(label(current.startDate.map(OnlineMeetingTime.startTitle) ?? MeetingPresentation.time(current.startsAt), font: timeFont))
+            if let ended = OnlineMeetingTime.endedTitle(endedAt: current.endedAt ?? details?.endedAt) {
+                time.append(label(ended, font: .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)))
+            }
+        } else {
+            time.append(label(MeetingPresentation.range(current), font: timeFont))
+        }
+        time.append(label(dateTitle, style: .subheadline, color: .secondaryLabel))
         if !isLimitedViewer {
-            let pills = UIStackView(arrangedSubviews: [pill(durationTitle, icon: "timer"), pill("\(current.attendeeCount) người", icon: "person.2.fill"), UIView()])
+            let durationPills = displayedRoom.online ? [] : [pill(durationTitle, icon: "timer")]
+            let pills = UIStackView(arrangedSubviews: durationPills + [pill("\(current.attendeeCount) người", icon: "person.2.fill"), UIView()])
             pills.spacing = 8
             time.append(pills)
         }
@@ -2676,7 +2697,7 @@ private final class LegacyMeetingDetailController: UIViewController {
                       style: .headline, weight: .bold, color: green),
         ]
         if meetingEnded {
-            rows.append(label("Cuộc họp đã kết thúc. Bạn không thể gia hạn hoặc kết thúc lại.", style: .subheadline, color: .secondaryLabel))
+            rows.append(label(displayedRoom.online ? "Cuộc họp đã kết thúc." : "Cuộc họp đã kết thúc. Bạn không thể gia hạn hoặc kết thúc lại.", style: .subheadline, color: .secondaryLabel))
         } else {
             if let controlError {
                 let error = label(controlError, style: .caption1, weight: .semibold, color: .systemRed)
@@ -3020,8 +3041,8 @@ private final class LegacyMyMeetingsController: UIViewController {
         }
         for (index, meeting) in meetings.enumerated() {
             let color = showsUpcoming ? Self.cardColors[index % Self.cardColors.count] : .systemGray
-            let roomName = session.meetingRooms.first(where: { $0.id == meeting.roomId })?.name ?? "Phòng họp"
-            let card = LegacyMeetingSummaryCard(meeting: meeting, roomName: roomName, color: color)
+            let meetingRoom = session.meetingRooms.first(where: { $0.id == meeting.roomId })
+            let card = LegacyMeetingSummaryCard(meeting: meeting, roomName: meetingRoom?.name ?? "Phòng họp", color: color, online: meetingRoom?.online == true)
             card.addAction(UIAction { [weak self] _ in self?.open(meeting) }, for: .touchUpInside)
             list.addArrangedSubview(card)
         }
@@ -3074,7 +3095,8 @@ private final class LegacyMyMeetingsController: UIViewController {
 
 /// `MeetingSummaryCard`: times, colour bar, title, room and role.
 private final class LegacyMeetingSummaryCard: UIControl {
-    init(meeting: MeetingBooking, roomName: String, color: UIColor) {
+    /// `online`: only the start (an online meeting has no planned end).
+    init(meeting: MeetingBooking, roomName: String, color: UIColor, online: Bool = false) {
         super.init(frame: .zero)
         backgroundColor = .systemBackground
         layer.cornerRadius = 19
@@ -3093,6 +3115,7 @@ private final class LegacyMeetingSummaryCard: UIControl {
         end.text = MeetingPresentation.time(meeting.endsAt)
         end.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
         end.textColor = .secondaryLabel
+        end.isHidden = online
         let times = UIStackView(arrangedSubviews: [start, end])
         times.axis = .vertical
         times.spacing = 3

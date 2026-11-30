@@ -119,3 +119,54 @@ enum MeetingDetailRules {
         !MeetingBookingTime.hasEnded(end: end, now: now)
     }
 }
+
+/// Online rooms ("Họp trực tuyến") have no duration: a meeting runs until its
+/// organiser ends it. The app still sends an end (start + 60 minutes, which
+/// newer servers ignore and older ones require) but never shows a planned
+/// end: only the start, and the real end (`endedAt`) once it has ended.
+/// Physical rooms keep "09:00 – 10:00".
+enum OnlineMeetingTime {
+    /// Sent as `endsAt` when booking an online room.
+    static let plannedMinutes = 60
+
+    static func plannedEnd(start: Date) -> Date {
+        start.addingTimeInterval(Double(plannedMinutes * 60))
+    }
+
+    /// The minutes to book: the chosen duration for a room, the plan online.
+    static func bookedMinutes(online: Bool, chosen: Int) -> Int {
+        online ? plannedMinutes : chosen
+    }
+
+    /// "HH:mm" in Vietnam time; an unparsable value keeps its "HH:mm" part.
+    static func clock(_ iso: String) -> String {
+        guard let date = VietnamTime.date(fromISO8601: iso) else {
+            return String(iso.split(separator: "T").last?.prefix(5) ?? "")
+        }
+        return VietnamTime.clock.string(from: date)
+    }
+
+    /// Lists, timeline and cards: "09:00 – 10:00" for a room, "09:00" online.
+    static func range(startsAt: String, endsAt: String, online: Bool) -> String {
+        online ? clock(startsAt) : "\(clock(startsAt)) – \(clock(endsAt))"
+    }
+
+    /// "Bắt đầu 09:00".
+    static func startTitle(_ start: Date) -> String {
+        "Bắt đầu \(VietnamTime.clock.string(from: start))"
+    }
+
+    /// "Kết thúc 10:12" once ended; nil while it runs (no end to show).
+    static func endedTitle(endedAt: String?) -> String? {
+        guard let endedAt, !endedAt.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return "Kết thúc \(clock(endedAt))"
+    }
+
+    /// Booking details: "09:00 – 10:00" for a room; online the start, and
+    /// "09:00 – 10:12" with the real end once ended.
+    static func detailRange(startsAt: String, endsAt: String, online: Bool, endedAt: String?) -> String {
+        guard online else { return "\(clock(startsAt)) – \(clock(endsAt))" }
+        guard let endedAt, !endedAt.trimmingCharacters(in: .whitespaces).isEmpty else { return clock(startsAt) }
+        return "\(clock(startsAt)) – \(clock(endedAt))"
+    }
+}

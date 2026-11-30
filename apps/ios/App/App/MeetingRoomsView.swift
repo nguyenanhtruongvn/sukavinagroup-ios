@@ -30,6 +30,11 @@ enum MeetingPresentation {
     static func range(_ booking: MeetingBooking) -> String {
         "\(time(booking.startsAt)) – \(time(booking.endsAt))"
     }
+
+    /// Online rooms show only the start: they have no planned end on screen.
+    static func range(_ booking: MeetingBooking, online: Bool) -> String {
+        OnlineMeetingTime.range(startsAt: booking.startsAt, endsAt: booking.endsAt, online: online)
+    }
 }
 
 // One active presentation at a time. On iOS 17 competing sheet modifiers
@@ -626,7 +631,7 @@ struct MeetingRoomScheduleSheet: View {
                         }
                         // Type erase the heavy timeline separately from the
                         // enclosing NavigationStack on iOS 17.
-                        AnyView(MeetingTimeline(bookings: bookings, date: selectedDay) {
+                        AnyView(MeetingTimeline(bookings: bookings, date: selectedDay, online: room.online) {
                             presentedDestination = .detail($0)
                         })
                     }

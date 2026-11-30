@@ -84,11 +84,23 @@ struct MeetingBookingDetailSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
 
                     detailCard(title: "Thời gian", icon: "clock.fill") {
-                        Text(MeetingPresentation.range(currentBooking)).font(.title3.weight(.bold).monospacedDigit())
+                        if displayedRoom.online {
+                            // No planned end online: the start, and the real
+                            // end once the organiser has ended it.
+                            Text(startDate.map(OnlineMeetingTime.startTitle) ?? MeetingPresentation.time(currentBooking.startsAt))
+                                .font(.title3.weight(.bold).monospacedDigit())
+                            if let ended = OnlineMeetingTime.endedTitle(endedAt: currentBooking.endedAt ?? details?.endedAt) {
+                                Text(ended).font(.subheadline.weight(.semibold).monospacedDigit())
+                            }
+                        } else {
+                            Text(MeetingPresentation.range(currentBooking)).font(.title3.weight(.bold).monospacedDigit())
+                        }
                         Text(dateTitle).font(.subheadline).foregroundStyle(.secondary)
                         if !isLimitedViewer {
                             HStack(spacing: 8) {
-                                detailPill(durationTitle, icon: "timer")
+                                if !displayedRoom.online {
+                                    detailPill(durationTitle, icon: "timer")
+                                }
                                 detailPill("\(currentBooking.attendeeCount) người", icon: "person.2.fill")
                             }
                         }
@@ -295,7 +307,7 @@ struct MeetingControlCard: View {
             .foregroundStyle(AppTheme.text(.green))
 
             if ended {
-                Text("Cuộc họp đã kết thúc. Bạn không thể gia hạn hoặc kết thúc lại.")
+                Text(isOnline ? "Cuộc họp đã kết thúc." : "Cuộc họp đã kết thúc. Bạn không thể gia hạn hoặc kết thúc lại.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -454,10 +466,12 @@ struct MyMeetingsSheet: View {
                                 LazyVStack(spacing: 12) {
                                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, meeting in
                                         Button { selectedMeeting = meeting } label: {
+                                            let meetingRoom = meetingStore.rooms.first(where: { $0.id == meeting.roomId })
                                             MeetingSummaryCard(
                                                 meeting: meeting,
-                                                roomName: meetingStore.rooms.first(where: { $0.id == meeting.roomId })?.name ?? "Phòng họp",
-                                                color: showsUpcoming ? Self.cardColors[index % Self.cardColors.count] : .gray
+                                                roomName: meetingRoom?.name ?? "Phòng họp",
+                                                color: showsUpcoming ? Self.cardColors[index % Self.cardColors.count] : .gray,
+                                                online: meetingRoom?.online == true
                                             )
                                         }
                                         .buttonStyle(.plain)
@@ -569,15 +583,19 @@ struct MeetingSummaryCard: View {
     let meeting: MeetingBooking
     let roomName: String
     let color: Color
+    /// Online room: only the start (no planned end).
+    var online = false
 
     var body: some View {
         HStack(spacing: 13) {
             VStack(spacing: 3) {
                 Text(MeetingPresentation.time(meeting.startsAt))
                     .font(.headline.weight(.bold).monospacedDigit())
-                Text(MeetingPresentation.time(meeting.endsAt))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                if !online {
+                    Text(MeetingPresentation.time(meeting.endsAt))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
+                }
             }
             .frame(width: 54)
 
