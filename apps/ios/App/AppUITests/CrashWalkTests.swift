@@ -59,6 +59,10 @@ final class CrashWalkTests: XCTestCase {
             close()
             check("Họp trực tuyến: chat closed")
         }
+        if tapIfPresent("Người tham gia") {
+            check("Họp trực tuyến: Người tham gia")
+            close()
+        }
         if tapIfPresent("Thêm") {
             check("Họp trực tuyến: Thêm")
             if tapIfPresent("Mọi người") {
