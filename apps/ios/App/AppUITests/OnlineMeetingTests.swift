@@ -349,25 +349,16 @@ final class OnlineMeetingTests: XCTestCase {
         for emoji in emojis {
             openMore()
             tap(menuItem("Cảm xúc"), "Cảm xúc")
-            if !live {
-                let items = (app.buttons.allElementsBoundByIndex.prefix(30) + app.menuItems.allElementsBoundByIndex.prefix(30))
-                    .map { "\($0.elementType.rawValue):\($0.label)" }
-                print("MEETING: reaction menu: \(items.joined(separator: " | "))")
+            tap(menuItem(emoji), "reaction")
+            // An NSPredicate CONTAINS with an emoji finds nothing on iOS 26+:
+            // compare the labels here.
+            let deadline = Date().addingTimeInterval(4)
+            var shown = false
+            while !shown && Date() < deadline {
+                shown = app.staticTexts.allElementsBoundByIndex.prefix(40).contains { $0.label.contains(emoji) }
+                if !shown { pause(0.4) }
             }
-            let item = menuItem(emoji)
-            expect(item, "reaction item")
-            print("MEETING: tap reaction")
-            item.tap()
-            if !live {
-                // Diagnostics: what the screen shows right after the tap.
-                for tick in 0..<6 {
-                    let texts = app.staticTexts.allElementsBoundByIndex.prefix(20).map(\.label)
-                    print("MEETING: after reaction \(tick): menu open \(app.buttons[emoji].exists), texts: \(texts.joined(separator: " | "))")
-                    if texts.contains(where: { $0.contains(emoji) }) { break }
-                    pause(0.5)
-                }
-            }
-            expect(staticText(containing: emoji), "reaction bubble", timeout: 4)
+            if !shown { fail("missing: reaction bubble") }
             check("reaction \(emojis.firstIndex(of: emoji)! + 1)")
         }
     }
