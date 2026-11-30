@@ -57,12 +57,16 @@ jobs:
 
       APP_BUNDLE_ID: net.sukavinagroup.user
       WIDGET_BUNDLE_ID: net.sukavinagroup.user.AttendanceWidget
+      # "Họp trực tuyến" screen sharing (Broadcast Upload extension).
+      BROADCAST_BUNDLE_ID: net.sukavinagroup.user.broadcast
       IOS_TEAM_ID: TZWRHJ9UYN
 
       IOS_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
       IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
       IOS_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_APPSTORE_PROFILE_BASE64 }}
       IOS_WIDGET_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_APPSTORE_PROFILE_BASE64 }}
+      # App Store profile named "Sukavina Broadcast App Store 2026" for BROADCAST_BUNDLE_ID.
+      IOS_BROADCAST_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_BROADCAST_APPSTORE_PROFILE_BASE64 }}
 
       APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
       APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
@@ -137,6 +141,7 @@ jobs:
             IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
             IOS_APPSTORE_PROFILE_BASE64
             IOS_WIDGET_APPSTORE_PROFILE_BASE64
+            IOS_BROADCAST_APPSTORE_PROFILE_BASE64
             APPSTORE_ISSUER_ID
             APPSTORE_KEY_ID
             APPSTORE_PRIVATE_KEY_BASE64
@@ -249,11 +254,18 @@ jobs:
               widget
           )"
 
+          BROADCAST_PROFILE_NAME="$(
+            install_profile \
+              "$IOS_BROADCAST_APPSTORE_PROFILE_BASE64" \
+              broadcast
+          )"
+
           {
             echo "KEYCHAIN_PATH=$KEYCHAIN_PATH"
             echo "TEMP_DIR=$TEMP_DIR"
             echo "APP_PROFILE_NAME=$APP_PROFILE_NAME"
             echo "WIDGET_PROFILE_NAME=$WIDGET_PROFILE_NAME"
+            echo "BROADCAST_PROFILE_NAME=$BROADCAST_PROFILE_NAME"
           } >> "$GITHUB_ENV"
 
       # ============================================================
@@ -396,6 +408,10 @@ jobs:
 
           /usr/libexec/PlistBuddy \
             -c 'Add :provisioningProfiles:'"$WIDGET_BUNDLE_ID"' string '"$WIDGET_PROFILE_NAME" \
+            "$EXPORT_OPTIONS"
+
+          /usr/libexec/PlistBuddy \
+            -c 'Add :provisioningProfiles:'"$BROADCAST_BUNDLE_ID"' string '"$BROADCAST_PROFILE_NAME" \
             "$EXPORT_OPTIONS"
 
           xcodebuild \
