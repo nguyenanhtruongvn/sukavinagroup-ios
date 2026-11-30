@@ -51,6 +51,17 @@ on:
         description: 'Live meeting test (real server, test participant)'
         type: boolean
         default: true
+  # Manual (Actions → Run workflow, or gh workflow run). A run can be started
+  # by hand only once this file is on the default branch; until then a push
+  # to the test-suite branch runs everything ("[no live]" or "[no simulated]"
+  # in the commit message leaves that part out).
+  push:
+    branches: [meeting-test-suite]
+    paths:
+      - '.github/workflows/ios-meeting-test.yml'
+      - '.github/scripts/ios-meeting-sim.sh'
+      - 'apps/ios/App/App/OnlineMeeting.swift'
+      - 'apps/ios/App/AppUITests/OnlineMeetingTests.swift'
 
 permissions:
   contents: read
@@ -66,19 +77,33 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       any: ${{ steps.plan.outputs.any }}
+      ios16: ${{ steps.plan.outputs.ios16 }}
+      simulated: ${{ steps.plan.outputs.simulated }}
+      live: ${{ steps.plan.outputs.live }}
     steps:
       - id: plan
         shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
+          import json, os
+          push = os.environ['EVENT'] == 'push'
+          message = os.environ.get('MESSAGE', '')
           chosen = {
-              '27': ${{ inputs.ios27 && 'True' || 'False' }},
-              '26': ${{ inputs.ios26 && 'True' || 'False' }},
-              '18': ${{ inputs.ios18 && 'True' || 'False' }},
-              '17': ${{ inputs.ios17 && 'True' || 'False' }},
+              '27': push or ${{ inputs.ios27 && 'True' || 'False' }},
+              '26': push or ${{ inputs.ios26 && 'True' || 'False' }},
+              '18': push or ${{ inputs.ios18 && 'True' || 'False' }},
+              '17': push or ${{ inputs.ios17 && 'True' || 'False' }},
           }
+          simulated = (push and '[no simulated]' not in message) or ${{ inputs.simulated && 'True' || 'False' }}
+          live = (push and '[no live]' not in message) or ${{ inputs.live && 'True' || 'False' }}
+          ios16 = simulated and (push or ${{ inputs.ios16 && 'True' || 'False' }})
+          print('simulated=' + ('true' if simulated else 'false'))
+          print('live=' + ('true' if live else 'false'))
+          print('ios16=' + ('true' if ios16 else 'false'))
           # Xcode 27's UI testing cannot read iOS 17/18 simulators: there the
           # test runner comes from Xcode 16.4 and drives the Xcode 27 app.
           runners = {'27': ('xcode-27', '27'), '26': ('macos-26', '26'), '18': ('macos-15', '16.4'), '17': ('macos-15', '16.4')}
@@ -123,8 +148,8 @@ jobs:
 
   ios16:
     name: iOS 16 launch checks (simulated meeting)
-    needs: app
-    if: ${{ inputs.ios16 && inputs.simulated }}
+    needs: [plan, app]
+    if: ${{ needs.plan.outputs.ios16 == 'true' }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -191,7 +216,7 @@ jobs:
   simulated:
     name: Simulated meeting iOS ${{ matrix.ios }}
     needs: [plan, app]
-    if: ${{ inputs.simulated && needs.plan.outputs.any == 'true' }}
+    if: ${{ needs.plan.outputs.simulated == 'true' && needs.plan.outputs.any == 'true' }}
     runs-on: ${{ matrix.runner }}
     # iOS 17 downloads a 7 GB simulator first.
     timeout-minutes: 150
@@ -273,7 +298,7 @@ jobs:
   live:
     name: Live meeting iOS ${{ matrix.ios }}
     needs: [plan, app]
-    if: ${{ inputs.live && needs.plan.outputs.any == 'true' }}
+    if: ${{ needs.plan.outputs.live == 'true' && needs.plan.outputs.any == 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     strategy:
