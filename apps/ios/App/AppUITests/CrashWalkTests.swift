@@ -53,6 +53,12 @@ final class CrashWalkTests: XCTestCase {
         app.launchArguments += ["-UITestOnlineMeetingPreview"]
         app.launch()
         pause(5)
+        // The pre-join screen first (the preview never opens the camera).
+        check("Họp trực tuyến: trước khi vào họp")
+        if tapIfPresent("Micro", exactButtonOnly: true) { check("Họp trực tuyến: micro tắt") }
+        if tapIfPresent("Camera", exactButtonOnly: true) { check("Họp trực tuyến: camera tắt") }
+        _ = tapIfPresent("Vào họp", exactButtonOnly: true)
+        pause(1)
         check("Họp trực tuyến: preview")
         if tapIfPresent("Chat") {
             check("Họp trực tuyến: chat")
