@@ -191,57 +191,128 @@ private final class OnlineMeetingRoomEvents: NSObject, RoomDelegate, @unchecked 
     }
 }
 
+/// Colours of the meeting screen: the app's red on its dark ink and cards
+/// (AppTheme in dark mode), so the call looks like the rest of the app.
+private enum MeetingStyle {
+    static let background = UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+    static let tile = UIColor(red: 0.12, green: 0.12, blue: 0.15, alpha: 1)
+    static let red = UIColor(AppTheme.red)
+    static let speaking = UIColor(red: 0.18, green: 0.83, blue: 0.5, alpha: 1)
+    static let control = UIColor.white.withAlphaComponent(0.16)
+    static let mutedMic = UIColor(red: 1, green: 0.45, blue: 0.47, alpha: 1)
+    static let secondaryText = UIColor(red: 0.66, green: 0.65, blue: 0.68, alpha: 1)
+    static let note = UIColor(red: 1, green: 0.84, blue: 0.4, alpha: 1)
+}
+
+/// A label on a dark blurred capsule: notes, names and reactions over video.
+private final class MeetingPill: UIVisualEffectView {
+    let label = UILabel()
+
+    init(font: UIFont, radius: CGFloat = 12) {
+        super.init(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        layer.cornerRadius = radius
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        label.font = font
+        label.textColor = .white
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
 /// One person: camera video, or initials when the camera is off.
 private final class OnlineMeetingTile: UIView {
     let videoView = VideoView()
     private let avatar = UILabel()
-    private let nameLabel = PaddingLabel()
-    private let handLabel = UILabel()
+    private let namePill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let micIcon = UIImageView()
+    private let nameLabel = UILabel()
+    private let handBadge = UILabel()
     private let qualityDot = UIView()
+    private var avatarSize: NSLayoutConstraint?
+    /// Smaller avatar and name: your own corner picture, the share strip and
+    /// a three-column grid.
+    var compact = false { didSet { if compact != oldValue { applySize() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(red: 0.14, green: 0.14, blue: 0.17, alpha: 1)
-        layer.cornerRadius = 16
+        backgroundColor = MeetingStyle.tile
+        layer.cornerCurve = .continuous
         layer.masksToBounds = true
-        layer.borderColor = UIColor(red: 0.18, green: 0.83, blue: 0.5, alpha: 1).cgColor
+        layer.borderColor = MeetingStyle.speaking.cgColor
         videoView.layoutMode = .fill
         avatar.textAlignment = .center
         avatar.textColor = .white
-        avatar.font = .systemFont(ofSize: 26, weight: .heavy)
-        avatar.backgroundColor = UIColor(red: 0.85, green: 0.17, blue: 0.22, alpha: 1)
-        avatar.layer.cornerRadius = 36
+        avatar.backgroundColor = MeetingStyle.red
         avatar.layer.masksToBounds = true
-        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        micIcon.contentMode = .scaleAspectFit
+        micIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        micIcon.setContentHuggingPriority(.required, for: .horizontal)
         nameLabel.textColor = .white
-        nameLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        nameLabel.layer.cornerRadius = 8
-        nameLabel.layer.masksToBounds = true
-        handLabel.text = "✋"
-        handLabel.font = .systemFont(ofSize: 22)
-        handLabel.isHidden = true
+        nameLabel.lineBreakMode = .byTruncatingTail
+        namePill.layer.cornerRadius = 11
+        namePill.layer.cornerCurve = .continuous
+        namePill.clipsToBounds = true
+        let pill = UIStackView(arrangedSubviews: [micIcon, nameLabel])
+        pill.spacing = 4
+        pill.alignment = .center
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        namePill.contentView.addSubview(pill)
+        handBadge.text = "✋"
+        handBadge.font = .systemFont(ofSize: 15)
+        handBadge.textAlignment = .center
+        handBadge.backgroundColor = .systemYellow
+        handBadge.layer.cornerRadius = 14
+        handBadge.layer.masksToBounds = true
+        handBadge.isHidden = true
         qualityDot.layer.cornerRadius = 5
         qualityDot.layer.borderWidth = 1.5
         qualityDot.layer.borderColor = UIColor.black.withAlphaComponent(0.4).cgColor
         qualityDot.isHidden = true
-        [videoView, avatar, nameLabel, handLabel, qualityDot].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
+        [videoView, avatar, namePill, handBadge, qualityDot].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
+        let size = avatar.widthAnchor.constraint(equalToConstant: 84)
+        avatarSize = size
         NSLayoutConstraint.activate([
             videoView.topAnchor.constraint(equalTo: topAnchor), videoView.bottomAnchor.constraint(equalTo: bottomAnchor),
             videoView.leadingAnchor.constraint(equalTo: leadingAnchor), videoView.trailingAnchor.constraint(equalTo: trailingAnchor),
             avatar.centerXAnchor.constraint(equalTo: centerXAnchor), avatar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            avatar.widthAnchor.constraint(equalToConstant: 72), avatar.heightAnchor.constraint(equalToConstant: 72),
-            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            nameLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            handLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            handLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            qualityDot.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            qualityDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            size, avatar.heightAnchor.constraint(equalTo: avatar.widthAnchor),
+            pill.topAnchor.constraint(equalTo: namePill.contentView.topAnchor, constant: 4),
+            pill.bottomAnchor.constraint(equalTo: namePill.contentView.bottomAnchor, constant: -4),
+            pill.leadingAnchor.constraint(equalTo: namePill.contentView.leadingAnchor, constant: 8),
+            pill.trailingAnchor.constraint(equalTo: namePill.contentView.trailingAnchor, constant: -8),
+            namePill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            namePill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            namePill.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            handBadge.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            handBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            handBadge.widthAnchor.constraint(equalToConstant: 28),
+            handBadge.heightAnchor.constraint(equalToConstant: 28),
+            qualityDot.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            qualityDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             qualityDot.widthAnchor.constraint(equalToConstant: 10),
             qualityDot.heightAnchor.constraint(equalToConstant: 10),
         ])
+        applySize()
     }
     required init?(coder: NSCoder) { nil }
+
+    private func applySize() {
+        let side: CGFloat = compact ? 44 : 84
+        avatarSize?.constant = side
+        avatar.layer.cornerRadius = side / 2
+        avatar.font = .systemFont(ofSize: compact ? 17 : 30, weight: .bold)
+        nameLabel.font = .systemFont(ofSize: compact ? 11 : 13, weight: .semibold)
+        layer.cornerRadius = compact ? 16 : 22
+    }
 
     func update(_ participant: Participant, isLocal: Bool) {
         let name = participant.name?.isEmpty == false ? participant.name! : (participant.identity?.stringValue ?? "")
@@ -250,24 +321,88 @@ private final class OnlineMeetingTile: UIView {
         videoView.isHidden = camera == nil
         avatar.isHidden = camera != nil
         avatar.text = OnlineMeetingViewController.initials(name)
-        nameLabel.text = (participant.isMicrophoneEnabled() ? "🎙️ " : "🔇 ") + name + (isLocal ? " (Bạn)" : "")
-        layer.borderWidth = participant.isSpeaking ? 2 : 0
-        handLabel.isHidden = !MeetingReactions.handRaised(participant)
-        let quality = MeetingReactions.qualityColor(participant.connectionQuality)
+        let micOn = participant.isMicrophoneEnabled()
+        micIcon.image = UIImage(systemName: micOn ? "mic.fill" : "mic.slash.fill")
+        micIcon.tintColor = micOn ? .white : MeetingStyle.mutedMic
+        nameLabel.text = isLocal ? "Bạn" : name
+        layer.borderWidth = participant.isSpeaking ? 3 : 0
+        handBadge.isHidden = !MeetingReactions.handRaised(participant)
+        // Only a weak or lost connection is worth a dot on the video.
+        let quality: UIColor?
+        switch participant.connectionQuality {
+        case .poor, .lost: quality = MeetingReactions.qualityColor(participant.connectionQuality)
+        default: quality = nil
+        }
         qualityDot.backgroundColor = quality
         qualityDot.isHidden = quality == nil
+        isAccessibilityElement = true
+        accessibilityLabel = isLocal ? "\(name) (Bạn)" : name
     }
 }
 
-private final class PaddingLabel: UILabel {
-    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8))) }
-    override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 16, height: size.height + 6)
+/// A round control button with only an icon (its name is the accessibility
+/// label), like the phone call screen.
+private final class MeetingRoundButton: UIButton {
+    private let badge = UILabel()
+
+    init(symbol: String, label: String) {
+        super.init(frame: .zero)
+        var configuration = UIButton.Configuration.plain()
+        configuration.contentInsets = .zero
+        self.configuration = configuration
+        setSymbol(symbol)
+        setLook(background: MeetingStyle.control, foreground: .white)
+        accessibilityLabel = label
+        accessibilityIdentifier = label
+        badge.font = .systemFont(ofSize: 11, weight: .bold)
+        badge.textColor = .white
+        badge.textAlignment = .center
+        badge.backgroundColor = MeetingStyle.red
+        badge.layer.cornerRadius = 9
+        badge.layer.masksToBounds = true
+        badge.layer.borderWidth = 1.5
+        badge.layer.borderColor = MeetingStyle.background.cgColor
+        badge.isHidden = true
+        badge.isUserInteractionEnabled = false
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(badge)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalTo: widthAnchor),
+            badge.topAnchor.constraint(equalTo: topAnchor, constant: -3),
+            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: 3),
+            badge.heightAnchor.constraint(equalToConstant: 18),
+            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+    }
+
+    func setSymbol(_ symbol: String) {
+        configuration?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold))
+    }
+
+    func setLook(background: UIColor, foreground: UIColor) {
+        backgroundColor = background
+        configuration?.baseForegroundColor = foreground
+    }
+
+    /// On: grey glass with a white icon. Off: white with a dark icon.
+    func setOn(_ on: Bool) {
+        setLook(background: on ? MeetingStyle.control : .white, foreground: on ? .white : .black)
+    }
+
+    func setBadge(_ count: Int) {
+        badge.text = count > 99 ? " 99+ " : " \(count) "
+        badge.isHidden = count == 0
+        accessibilityValue = count > 0 ? "\(count) tin nhắn mới" : nil
     }
 }
 
-final class OnlineMeetingViewController: UIViewController {
+final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDelegate {
     private let join: OnlineMeetingJoin
     private let fallbackTitle: String
     private let room = Room()
@@ -280,33 +415,42 @@ final class OnlineMeetingViewController: UIViewController {
     private var mediaWarning: String?
     private var chatMessages: [MeetingChat.Message] = []
     private var unreadChat = 0
-    private let chatPanel = MeetingChatPanel()
-    private let chatButton = UIButton(type: .system)
-    private let handButton = UIButton(type: .system)
-    private let moreButton = UIButton(type: .system)
-    private let reactionsStack = UIStackView()
+    private weak var chatSheet: MeetingChatSheet?
     private var handBusy = false
     /// Held strongly: the camera capturer keeps its processor weakly.
     private var blurProcessor: BackgroundBlurVideoProcessor?
     private var blurOn = false
     private weak var peopleSheet: MeetingPeopleSheet?
+    /// When you joined: the call time in the header.
+    private var joinedAt: Date?
+    /// Someone else shares their screen: it takes the stage, people a strip.
+    private var sharing = false
+    /// Where your own picture sits while two people are in the meeting
+    /// (drag it to another corner).
+    private var pipLeft = false
+    private var pipTop = false
+    private var pipDragging = false
+    private static let localID = "local"
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
-    private let countLabel = UILabel()
-    private let bannerLabel = UILabel()
-    private let screenView = VideoView()
-    private let screenName = PaddingLabel()
+    private let peopleButton = UIButton(type: .system)
+    private let banner = MeetingPill(font: .systemFont(ofSize: 13, weight: .semibold), radius: 14)
+    private let stage = UIView()
+    private let tileScroll = UIScrollView()
     private let screenContainer = UIView()
-    private let grid = UIStackView()
-    private let scroll = UIScrollView()
+    private let screenView = VideoView()
+    private let screenName = MeetingPill(font: .systemFont(ofSize: 12, weight: .semibold), radius: 11)
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
-    private let micButton = UIButton(type: .system)
-    private let cameraButton = UIButton(type: .system)
-    private let peopleButton = UIButton(type: .system)
-    private let leaveButton = UIButton(type: .system)
-    private let controls = UIStackView()
+    private let controlsPlatter = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let micButton = MeetingRoundButton(symbol: "mic.fill", label: "Micro")
+    private let cameraButton = MeetingRoundButton(symbol: "video.fill", label: "Camera")
+    private let chatButton = MeetingRoundButton(symbol: "bubble.left.and.bubble.right.fill", label: "Chat")
+    private let handButton = MeetingRoundButton(symbol: "hand.raised.fill", label: "Giơ tay")
+    private let moreButton = MeetingRoundButton(symbol: "ellipsis", label: "Thêm")
+    private let leaveButton = MeetingRoundButton(symbol: "phone.down.fill", label: "Rời họp")
+    private let reactionsStack = UIStackView()
 
     /// Debug-only preview for the UI crash walk: the screen and its sheets
     /// without connecting, so no camera, micro or meeting is involved.
@@ -330,7 +474,8 @@ final class OnlineMeetingViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+        view.backgroundColor = MeetingStyle.background
+        overrideUserInterfaceStyle = .dark
         buildLayout()
         events.onChange = { [weak self] in self?.refresh() }
         events.onChat = { [weak self] data in
@@ -346,11 +491,18 @@ final class OnlineMeetingViewController: UIViewController {
         idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         if isPreview {
+            joinedAt = Date()
             showStatus(nil, loading: false)
             refresh()
         } else {
             connect()
         }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        controlsPlatter.layer.cornerRadius = controlsPlatter.bounds.height / 2
+        layoutStage()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -361,46 +513,59 @@ final class OnlineMeetingViewController: UIViewController {
     }
 
     private func buildLayout() {
-        let header = UIStackView()
-        header.axis = .vertical
-        header.spacing = 2
-        let eyebrow = UILabel()
-        eyebrow.text = "HỌP TRỰC TUYẾN"
-        eyebrow.font = .systemFont(ofSize: 11, weight: .heavy)
-        eyebrow.textColor = UIColor(red: 1, green: 0.54, blue: 0.57, alpha: 1)
         titleLabel.text = join.title?.isEmpty == false ? join.title : fallbackTitle
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.font = .systemFont(ofSize: 18, weight: .bold)
         titleLabel.textColor = .white
-        subtitleLabel.font = .preferredFont(forTextStyle: .caption1)
-        subtitleLabel.textColor = UIColor(white: 0.72, alpha: 1)
-        if let ends = join.endsAt.flatMap(Self.parseDate) {
-            subtitleLabel.text = "Dự kiến kết thúc \(MeetingPresentation.clock.string(from: ends))"
-        }
-        [eyebrow, titleLabel, subtitleLabel].forEach(header.addArrangedSubview)
-        countLabel.font = .systemFont(ofSize: 13, weight: .bold)
-        countLabel.textColor = .white
+        titleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        subtitleLabel.textColor = MeetingStyle.secondaryText
+        let titles = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        titles.axis = .vertical
+        titles.spacing = 2
 
-        bannerLabel.font = .systemFont(ofSize: 13, weight: .bold)
-        bannerLabel.textColor = UIColor(red: 1, green: 0.84, blue: 0.4, alpha: 1)
-        bannerLabel.textAlignment = .center
-        bannerLabel.isHidden = true
+        var people = UIButton.Configuration.plain()
+        people.image = UIImage(systemName: "person.2.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        people.imagePadding = 6
+        people.baseForegroundColor = .white
+        people.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 14)
+        peopleButton.configuration = people
+        peopleButton.backgroundColor = MeetingStyle.control
+        peopleButton.layer.cornerRadius = 17
+        peopleButton.layer.cornerCurve = .continuous
+        peopleButton.accessibilityLabel = "Người tham gia"
+        peopleButton.addAction(UIAction { [weak self] _ in self?.showPeople() }, for: .touchUpInside)
+        peopleButton.setContentHuggingPriority(.required, for: .horizontal)
+        peopleButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [titles, peopleButton])
+        header.alignment = .center
+        header.spacing = 12
+
+        banner.label.textColor = MeetingStyle.note
+        banner.label.textAlignment = .center
+        banner.isHidden = true
 
         screenContainer.backgroundColor = .black
-        screenContainer.layer.cornerRadius = 16
+        screenContainer.layer.cornerRadius = 22
+        screenContainer.layer.cornerCurve = .continuous
         screenContainer.layer.masksToBounds = true
         screenContainer.isHidden = true
         screenView.layoutMode = .fit
-        screenName.font = .systemFont(ofSize: 12, weight: .semibold)
-        screenName.textColor = .white
-        screenName.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        screenName.layer.cornerRadius = 8
-        screenName.layer.masksToBounds = true
         [screenView, screenName].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; screenContainer.addSubview($0) }
-
-        grid.axis = .vertical
-        grid.spacing = 8
-        scroll.addSubview(grid)
-        grid.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            screenView.topAnchor.constraint(equalTo: screenContainer.topAnchor),
+            screenView.bottomAnchor.constraint(equalTo: screenContainer.bottomAnchor),
+            screenView.leadingAnchor.constraint(equalTo: screenContainer.leadingAnchor),
+            screenView.trailingAnchor.constraint(equalTo: screenContainer.trailingAnchor),
+            screenName.leadingAnchor.constraint(equalTo: screenContainer.leadingAnchor, constant: 10),
+            screenName.bottomAnchor.constraint(equalTo: screenContainer.bottomAnchor, constant: -10),
+            screenName.trailingAnchor.constraint(lessThanOrEqualTo: screenContainer.trailingAnchor, constant: -10),
+        ])
+        // Frames, not constraints: the stage switches between layouts (alone,
+        // two people with your corner picture, grid, screen share + strip).
+        tileScroll.showsHorizontalScrollIndicator = false
+        tileScroll.showsVerticalScrollIndicator = false
+        stage.addSubview(screenContainer)
+        stage.addSubview(tileScroll)
 
         statusLabel.textColor = .white
         statusLabel.textAlignment = .center
@@ -408,91 +573,65 @@ final class OnlineMeetingViewController: UIViewController {
         statusLabel.font = .preferredFont(forTextStyle: .body)
         spinner.color = .white
 
-        configure(micButton, symbol: "mic.fill", title: "Micro") { [weak self] in self?.toggleMicrophone() }
-        configure(cameraButton, symbol: "video.fill", title: "Camera") { [weak self] in self?.toggleCamera() }
-        configure(chatButton, symbol: "bubble.left.and.bubble.right.fill", title: "Chat") { [weak self] in self?.toggleChat() }
-        configure(peopleButton, symbol: "person.2.fill", title: "Mọi người") { [weak self] in self?.showPeople() }
-        configure(handButton, symbol: "hand.raised.fill", title: "Giơ tay") { [weak self] in self?.toggleHand() }
-        configure(moreButton, symbol: "ellipsis.circle.fill", title: "Thêm") {}
-        configure(leaveButton, symbol: "phone.down.fill", title: "Rời họp") { [weak self] in self?.leave() }
-        leaveButton.backgroundColor = UIColor(red: 0.9, green: 0.19, blue: 0.23, alpha: 1)
-        // "Thêm": reactions, people and devices, so six buttons fit an iPhone SE.
+        micButton.addAction(UIAction { [weak self] _ in self?.toggleMicrophone() }, for: .touchUpInside)
+        cameraButton.addAction(UIAction { [weak self] _ in self?.toggleCamera() }, for: .touchUpInside)
+        chatButton.addAction(UIAction { [weak self] _ in self?.toggleChat() }, for: .touchUpInside)
+        handButton.addAction(UIAction { [weak self] _ in self?.toggleHand() }, for: .touchUpInside)
+        leaveButton.addAction(UIAction { [weak self] _ in self?.leave() }, for: .touchUpInside)
+        leaveButton.setLook(background: MeetingStyle.red, foreground: .white)
+        // "Thêm": screen share, reactions, people and devices.
         moreButton.showsMenuAsPrimaryAction = true
         moreButton.menu = moreMenu()
-        [micButton, cameraButton, chatButton, handButton, moreButton, leaveButton].forEach(controls.addArrangedSubview)
+        let controls = UIStackView(arrangedSubviews: [micButton, cameraButton, chatButton, handButton, moreButton, leaveButton])
         controls.distribution = .fillEqually
-        controls.spacing = 6
+        controls.alignment = .center
+        controls.spacing = 8
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        controlsPlatter.layer.cornerCurve = .continuous
+        controlsPlatter.clipsToBounds = false
+        controlsPlatter.contentView.addSubview(controls)
 
         reactionsStack.axis = .vertical
         reactionsStack.spacing = 6
         reactionsStack.alignment = .leading
         reactionsStack.isUserInteractionEnabled = false
 
-        let headerRow = UIStackView(arrangedSubviews: [header, countLabel])
-        headerRow.alignment = .center
-        [headerRow, bannerLabel, screenContainer, scroll, statusLabel, spinner, controls, reactionsStack].forEach {
+        [header, stage, banner, statusLabel, spinner, controlsPlatter, reactionsStack].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
         let guide = view.safeAreaLayoutGuide
+        let platterWidth = controlsPlatter.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -20)
+        platterWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            headerRow.topAnchor.constraint(equalTo: guide.topAnchor, constant: 10),
-            headerRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            headerRow.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            bannerLabel.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 6),
-            bannerLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            bannerLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            screenContainer.topAnchor.constraint(equalTo: bannerLabel.bottomAnchor, constant: 8),
-            screenContainer.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 10),
-            screenContainer.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -10),
-            screenContainer.heightAnchor.constraint(equalTo: guide.heightAnchor, multiplier: 0.38),
-            screenView.topAnchor.constraint(equalTo: screenContainer.topAnchor),
-            screenView.bottomAnchor.constraint(equalTo: screenContainer.bottomAnchor),
-            screenView.leadingAnchor.constraint(equalTo: screenContainer.leadingAnchor),
-            screenView.trailingAnchor.constraint(equalTo: screenContainer.trailingAnchor),
-            screenName.leadingAnchor.constraint(equalTo: screenContainer.leadingAnchor, constant: 8),
-            screenName.bottomAnchor.constraint(equalTo: screenContainer.bottomAnchor, constant: -8),
-            scroll.topAnchor.constraint(equalTo: screenContainer.bottomAnchor, constant: 8),
-            scroll.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 10),
-            scroll.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -10),
-            scroll.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -10),
-            grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            grid.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
-            grid.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
+            header.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
+            header.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -14),
+            stage.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+            stage.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 8),
+            stage.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
+            stage.bottomAnchor.constraint(equalTo: controlsPlatter.topAnchor, constant: -12),
+            banner.topAnchor.constraint(equalTo: stage.topAnchor, constant: 12),
+            banner.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            banner.leadingAnchor.constraint(greaterThanOrEqualTo: stage.leadingAnchor, constant: 16),
             statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 30),
             statusLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -16),
-            controls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 12),
-            controls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
-            controls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
-            controls.heightAnchor.constraint(equalToConstant: 64),
-            reactionsStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            reactionsStack.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -12),
-            reactionsStack.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -16),
+            controlsPlatter.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -8),
+            controlsPlatter.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+            controlsPlatter.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 10),
+            controlsPlatter.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+            platterWidth,
+            controls.topAnchor.constraint(equalTo: controlsPlatter.contentView.topAnchor, constant: 10),
+            controls.bottomAnchor.constraint(equalTo: controlsPlatter.contentView.bottomAnchor, constant: -10),
+            controls.leadingAnchor.constraint(equalTo: controlsPlatter.contentView.leadingAnchor, constant: 10),
+            controls.trailingAnchor.constraint(equalTo: controlsPlatter.contentView.trailingAnchor, constant: -10),
+            reactionsStack.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 12),
+            reactionsStack.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -12),
+            reactionsStack.trailingAnchor.constraint(lessThanOrEqualTo: stage.trailingAnchor, constant: -140),
         ])
-        // The shared screen takes space only while someone shares.
-        screenCollapsed = screenContainer.heightAnchor.constraint(equalToConstant: 0)
-        screenCollapsed?.isActive = true
-    }
-
-    private var screenCollapsed: NSLayoutConstraint?
-
-    private func configure(_ button: UIButton, symbol: String, title: String, action: @escaping () -> Void) {
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: symbol)
-        configuration.imagePlacement = .top
-        configuration.imagePadding = 4
-        var text = AttributedString(title)
-        text.font = .systemFont(ofSize: 11, weight: .bold)
-        configuration.attributedTitle = text
-        configuration.baseForegroundColor = .white
-        button.configuration = configuration
-        button.backgroundColor = UIColor.white.withAlphaComponent(0.1)
-        button.layer.cornerRadius = 15
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
     private static func parseDate(_ value: String) -> Date? {
@@ -509,10 +648,14 @@ final class OnlineMeetingViewController: UIViewController {
         statusLabel.text = text
         statusLabel.isHidden = text == nil
         loading ? spinner.startAnimating() : spinner.stopAnimating()
-        scroll.isHidden = text != nil
+        stage.isHidden = text != nil
+        if text != nil { banner.isHidden = true }
         // While joining nothing can be pressed; afterwards "Rời họp" always closes.
-        controls.isHidden = loading
-        [micButton, cameraButton, chatButton, handButton, moreButton].forEach { $0.isEnabled = text == nil }
+        controlsPlatter.isHidden = loading
+        [micButton, cameraButton, chatButton, handButton, moreButton, peopleButton].forEach {
+            $0.isEnabled = text == nil
+            $0.alpha = text == nil ? 1 : 0.4
+        }
     }
 
     private func connect() {
@@ -520,6 +663,7 @@ final class OnlineMeetingViewController: UIViewController {
         Task { @MainActor in
             do {
                 try await room.connect(url: join.url, token: join.token)
+                joinedAt = Date()
                 Task { @MainActor [weak self] in
                     guard let self, let history = try? await MeetingChat.history(token: self.join.token) else { return }
                     self.addChat(history, countUnread: false)
@@ -529,7 +673,7 @@ final class OnlineMeetingViewController: UIViewController {
                 await enable(camera: true)
                 refreshTimer?.invalidate()
                 // Own-track changes and speaking raise few callbacks: refresh
-                // the tiles once a second while in the meeting.
+                // the tiles (and the call time) once a second while in the meeting.
                 refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                     Task { @MainActor in self?.refresh() }
                 }
@@ -578,53 +722,84 @@ final class OnlineMeetingViewController: UIViewController {
     private func refresh() {
         guard isPreview || room.connectionState == .connected || room.connectionState == .reconnecting else { return }
         let people = participants
-        countLabel.text = "\(people.count) người"
         let local = room.localParticipant
+        var count = AttributedString("\(people.count)")
+        count.font = .systemFont(ofSize: 14, weight: .bold)
+        peopleButton.configuration?.attributedTitle = count
+        peopleButton.accessibilityValue = "\(people.count) người"
+        updateClock()
         let notes = [
             room.connectionState == .reconnecting ? "Đang kết nối lại…" : nil,
-            room.localParticipant.isScreenShareEnabled() ? "Bạn đang chia sẻ màn hình cho mọi người" : nil,
+            local.isScreenShareEnabled() ? "Bạn đang chia sẻ màn hình cho mọi người" : nil,
             mediaWarning,
+            people.count == 1 && !isPreview ? "Đang chờ mọi người vào phòng…" : nil,
         ].compactMap { $0 }
-        bannerLabel.text = notes.joined(separator: " · ")
-        bannerLabel.isHidden = notes.isEmpty
+        banner.label.text = notes.joined(separator: "\n")
+        banner.isHidden = notes.isEmpty
 
-        // Others' shared screen goes on top; your own would only mirror itself.
+        // Others' shared screen takes the stage; your own would only mirror itself.
         let sharer = people.first { $0 !== local && $0.firstScreenSharePublication?.isMuted == false && $0.firstScreenShareVideoTrack != nil }
         if let sharer, let track = sharer.firstScreenShareVideoTrack {
             if screenView.track !== track { screenView.track = track }
-            screenName.text = "🖥️ \(sharer.name ?? "") đang chia sẻ màn hình"
+            screenName.label.text = "\(sharer.name ?? "") đang chia sẻ màn hình"
             screenContainer.isHidden = false
-            screenCollapsed?.isActive = false
         } else {
             screenView.track = nil
             screenContainer.isHidden = true
-            screenCollapsed?.isActive = true
         }
 
-        let ids = people.map { $0.sid?.stringValue ?? $0.identity?.stringValue ?? UUID().uuidString }
-        let columns = sharer != nil ? 3 : (people.count <= 2 ? 1 : (people.count <= 6 ? 2 : 3))
-        if ids != tileOrder || grid.arrangedSubviews.first.map({ ($0 as? UIStackView)?.arrangedSubviews.count ?? 0 }) != min(columns, max(1, people.count)) {
-            rebuildGrid(ids: ids, columns: columns)
+        let ids = people.map { $0 === local ? Self.localID : ($0.identity?.stringValue ?? $0.sid?.stringValue ?? "?") }
+        if ids != tileOrder || (sharer != nil) != sharing {
+            let first = tileOrder.isEmpty
+            syncTiles(ids)
+            sharing = sharer != nil
+            if first {
+                layoutStage()
+                tiles.values.forEach { $0.alpha = 1 }
+            } else {
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0) {
+                    self.layoutStage()
+                    self.tiles.values.forEach { $0.alpha = 1 }
+                }
+            }
         }
         for (index, person) in people.enumerated() {
             tiles[ids[index]]?.update(person, isLocal: person === local)
         }
+
         let micOn = local.isMicrophoneEnabled()
+        micButton.setSymbol(micOn ? "mic.fill" : "mic.slash.fill")
+        micButton.setOn(micOn)
+        micButton.accessibilityValue = micOn ? "đang bật" : "đang tắt"
         let cameraOn = local.isCameraEnabled()
-        micButton.configuration?.image = UIImage(systemName: micOn ? "mic.fill" : "mic.slash.fill")
-        micButton.backgroundColor = micOn ? UIColor.white.withAlphaComponent(0.1) : UIColor(red: 0.35, green: 0.13, blue: 0.16, alpha: 1)
-        cameraButton.configuration?.image = UIImage(systemName: cameraOn ? "video.fill" : "video.slash.fill")
-        cameraButton.backgroundColor = cameraOn ? UIColor.white.withAlphaComponent(0.1) : UIColor(red: 0.35, green: 0.13, blue: 0.16, alpha: 1)
+        cameraButton.setSymbol(cameraOn ? "video.fill" : "video.slash.fill")
+        cameraButton.setOn(cameraOn)
+        cameraButton.accessibilityValue = cameraOn ? "đang bật" : "đang tắt"
         let raised = MeetingReactions.handRaised(local)
-        var handTitle = AttributedString(raised ? "Hạ tay" : "Giơ tay")
-        handTitle.font = .systemFont(ofSize: 11, weight: .bold)
-        handButton.configuration?.attributedTitle = handTitle
-        handButton.backgroundColor = raised ? UIColor(red: 0.85, green: 0.6, blue: 0.1, alpha: 1) : UIColor.white.withAlphaComponent(0.1)
+        handButton.setLook(background: raised ? .systemYellow : MeetingStyle.control, foreground: raised ? .black : .white)
+        handButton.accessibilityLabel = raised ? "Hạ tay" : "Giơ tay"
         // A camera turned off and on again gets a new capturer: blur it again.
         if blurOn, let processor = blurProcessor, let track = localCameraTrack, track.processor == nil {
             track.processor = processor
         }
         peopleSheet?.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: local.identity?.stringValue ?? "")
+    }
+
+    /// "● 05:12 · dự kiến kết thúc 12:10": time since you joined, planned end.
+    private func updateClock() {
+        var parts: [String] = []
+        if let joinedAt {
+            let seconds = max(0, Int(Date().timeIntervalSince(joinedAt)))
+            parts.append(seconds >= 3600
+                ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                : String(format: "%02d:%02d", seconds / 60, seconds % 60))
+        }
+        if let ends = join.endsAt.flatMap(Self.parseDate) {
+            parts.append("dự kiến kết thúc \(MeetingPresentation.clock.string(from: ends))")
+        }
+        let text = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: MeetingStyle.red, .font: subtitleLabel.font as Any])
+        text.append(NSAttributedString(string: parts.joined(separator: " · "), attributes: [.foregroundColor: MeetingStyle.secondaryText, .font: subtitleLabel.font as Any]))
+        subtitleLabel.attributedText = text
     }
 
     /// Raised hands first (oldest first), then everyone by name.
@@ -641,32 +816,109 @@ final class OnlineMeetingViewController: UIViewController {
         room.localParticipant.firstCameraVideoTrack as? LocalVideoTrack
     }
 
-    private func rebuildGrid(ids: [String], columns: Int) {
+    // MARK: Stage
+
+    /// Keeps one tile per person (reused, so video does not restart).
+    private func syncTiles(_ ids: [String]) {
         tileOrder = ids
         let keep = Set(ids)
+        for (id, tile) in tiles where !keep.contains(id) { tile.removeFromSuperview() }
         tiles = tiles.filter { keep.contains($0.key) }
-        grid.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let ratio: CGFloat = columns == 1 ? 0.75 : 1
-        var index = 0
-        while index < ids.count {
-            let row = UIStackView()
-            row.axis = .horizontal
-            row.spacing = 8
-            row.distribution = .fillEqually
-            for column in 0..<columns {
-                if index + column < ids.count {
-                    let id = ids[index + column]
-                    let tile = tiles[id] ?? OnlineMeetingTile()
-                    tiles[id] = tile
-                    tile.translatesAutoresizingMaskIntoConstraints = false
-                    tile.heightAnchor.constraint(equalTo: tile.widthAnchor, multiplier: ratio).isActive = true
-                    row.addArrangedSubview(tile)
-                } else {
-                    row.addArrangedSubview(UIView())
-                }
+        for id in ids where tiles[id] == nil {
+            let tile = OnlineMeetingTile()
+            tile.alpha = 0
+            if id == Self.localID {
+                let pan = UIPanGestureRecognizer(target: self, action: #selector(dragOwnPicture(_:)))
+                pan.delegate = self
+                tile.addGestureRecognizer(pan)
             }
-            grid.addArrangedSubview(row)
-            index += columns
+            tiles[id] = tile
+            tileScroll.addSubview(tile)
+        }
+    }
+
+    private var isPairLayout: Bool { !sharing && tileOrder.count == 2 }
+
+    /// Alone: you fill the stage. Two people: the other person fills it and
+    /// you are a small picture in a corner. More: a grid that fills the
+    /// stage (scrolls past nine). Screen share: the screen, people in a strip.
+    private func layoutStage() {
+        let size = stage.bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        let gap: CGFloat = 8
+        let ids = tileOrder
+        if sharing {
+            let strip = min(140, max(96, (size.height * 0.24).rounded()))
+            screenContainer.frame = CGRect(x: 0, y: 0, width: size.width, height: size.height - strip - gap)
+            tileScroll.frame = CGRect(x: 0, y: size.height - strip, width: size.width, height: strip)
+            let width = (strip * 0.8).rounded()
+            for (index, id) in ids.enumerated() {
+                guard let tile = tiles[id] else { continue }
+                tile.compact = true
+                tile.frame = CGRect(x: CGFloat(index) * (width + gap), y: 0, width: width, height: strip)
+            }
+            tileScroll.contentSize = CGSize(width: max(0, CGFloat(ids.count) * (width + gap) - gap), height: strip)
+            return
+        }
+        screenContainer.frame = CGRect(x: 0, y: 0, width: size.width, height: 0)
+        tileScroll.frame = CGRect(origin: .zero, size: size)
+        if ids.count <= 2 {
+            tileScroll.contentSize = size
+            for id in ids {
+                guard let tile = tiles[id] else { continue }
+                let corner = ids.count == 2 && id == Self.localID
+                tile.compact = corner
+                guard corner else { tile.frame = CGRect(origin: .zero, size: size); continue }
+                guard !pipDragging else { continue }
+                let width = min(120, (size.width * 0.3).rounded())
+                let height = (width * 1.42).rounded()
+                let inset: CGFloat = 12
+                tile.frame = CGRect(x: pipLeft ? inset : size.width - width - inset,
+                                    y: pipTop ? inset : size.height - height - inset,
+                                    width: width, height: height)
+                tileScroll.bringSubviewToFront(tile)
+            }
+            return
+        }
+        let columns = ids.count <= 4 ? 2 : 3
+        let rows = (ids.count + columns - 1) / columns
+        let width = ((size.width - gap * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
+        let fit = (size.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+        let height = max(min(fit, width * 1.4), width * 0.9).rounded(.down)
+        let total = CGFloat(rows) * height + CGFloat(rows - 1) * gap
+        let top = max(0, (size.height - total) / 2)
+        for (index, id) in ids.enumerated() {
+            guard let tile = tiles[id] else { continue }
+            let row = index / columns, column = index % columns
+            let inRow = min(columns, ids.count - row * columns)
+            let left = (size.width - CGFloat(inRow) * width - CGFloat(inRow - 1) * gap) / 2
+            tile.compact = columns == 3
+            tile.frame = CGRect(x: left + CGFloat(column) * (width + gap), y: top + CGFloat(row) * (height + gap), width: width, height: height)
+        }
+        tileScroll.contentSize = CGSize(width: size.width, height: max(size.height, total))
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Only your corner picture is dragged; in a grid the stage scrolls.
+        gestureRecognizer is UIPanGestureRecognizer ? isPairLayout : true
+    }
+
+    @objc private func dragOwnPicture(_ pan: UIPanGestureRecognizer) {
+        guard let tile = pan.view else { return }
+        switch pan.state {
+        case .began:
+            pipDragging = true
+        case .changed:
+            let move = pan.translation(in: tileScroll)
+            tile.center = CGPoint(x: tile.center.x + move.x, y: tile.center.y + move.y)
+            pan.setTranslation(.zero, in: tileScroll)
+        default:
+            pipDragging = false
+            pipLeft = tile.center.x < tileScroll.bounds.midX
+            pipTop = tile.center.y < tileScroll.bounds.midY
+            UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.4) {
+                self.layoutStage()
+            }
         }
     }
 
@@ -690,32 +942,27 @@ final class OnlineMeetingViewController: UIViewController {
 
     // MARK: Chat
 
+    private var ownIdentity: String { room.localParticipant.identity?.stringValue ?? "" }
+
     private func addChat(_ incoming: [MeetingChat.Message], countUnread: Bool) {
         let known = Set(chatMessages.map(\.id))
         let fresh = incoming.filter { !$0.id.isEmpty && !known.contains($0.id) }
         guard !fresh.isEmpty else { return }
         chatMessages = (chatMessages + fresh).sorted { $0.createdAt < $1.createdAt }
-        if countUnread && chatPanel.superview == nil { unreadChat += fresh.count }
-        updateChatButton()
-        chatPanel.show(chatMessages, own: room.localParticipant.identity?.stringValue ?? "")
-    }
-
-    private func updateChatButton() {
-        var text = AttributedString(unreadChat > 0 ? "Chat (\(min(unreadChat, 99)))" : "Chat")
-        text.font = .systemFont(ofSize: 11, weight: .bold)
-        chatButton.configuration?.attributedTitle = text
-        chatButton.backgroundColor = unreadChat > 0 ? UIColor(red: 0.85, green: 0.17, blue: 0.22, alpha: 1) : UIColor.white.withAlphaComponent(0.1)
+        if countUnread && chatSheet == nil { unreadChat += fresh.count }
+        chatButton.setBadge(unreadChat)
+        chatSheet?.show(chatMessages, own: ownIdentity)
     }
 
     private func toggleChat() {
-        if chatPanel.superview != nil {
-            chatPanel.removeFromSuperview()
+        if chatSheet != nil {
+            dismiss(animated: true)
             return
         }
         unreadChat = 0
-        updateChatButton()
-        chatPanel.onClose = { [weak self] in self?.chatPanel.removeFromSuperview() }
-        chatPanel.onSend = { [weak self] text, done in
+        chatButton.setBadge(0)
+        let sheet = MeetingChatSheet()
+        sheet.onSend = { [weak self] text, done in
             guard let self else { return }
             Task { @MainActor in
                 do {
@@ -727,16 +974,25 @@ final class OnlineMeetingViewController: UIViewController {
                 }
             }
         }
-        chatPanel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(chatPanel)
-        NSLayoutConstraint.activate([
-            chatPanel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            chatPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
-            // Rides on top of the keyboard (iOS 15+ keyboard guide).
-            chatPanel.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
-            chatPanel.heightAnchor.constraint(equalTo: view.safeAreaLayoutGuide.heightAnchor, multiplier: 0.55),
-        ])
-        chatPanel.show(chatMessages, own: room.localParticipant.identity?.stringValue ?? "")
+        sheet.show(chatMessages, own: ownIdentity)
+        chatSheet = sheet
+        // Half height leaves the video visible and usable above the chat.
+        presentSheet(sheet, detents: [.medium(), .large()], undimmedMedium: true)
+    }
+
+    /// Meeting sheets: dark like the meeting, the app's red for actions.
+    private func presentSheet(_ root: UIViewController, detents: [UISheetPresentationController.Detent], undimmedMedium: Bool = false) {
+        guard presentedViewController == nil else { return }
+        let navigation = UINavigationController(rootViewController: root)
+        navigation.overrideUserInterfaceStyle = .dark
+        navigation.view.tintColor = MeetingStyle.red
+        if let controller = navigation.sheetPresentationController {
+            controller.detents = detents
+            controller.prefersGrabberVisible = true
+            controller.preferredCornerRadius = 24
+            if undimmedMedium { controller.largestUndimmedDetentIdentifier = .medium }
+        }
+        present(navigation, animated: true)
     }
 
     private func showPeople() {
@@ -745,14 +1001,8 @@ final class OnlineMeetingViewController: UIViewController {
         sheet.onMute = { [weak self] identity in self?.control("mute", body: ["identity": identity], done: nil) }
         sheet.onRemove = { [weak self] identity, name in self?.confirmRemove(identity: identity, name: name) }
         peopleSheet = sheet
-        let navigation = UINavigationController(rootViewController: sheet)
-        navigation.overrideUserInterfaceStyle = .dark
-        if let controller = navigation.sheetPresentationController {
-            controller.detents = [.medium(), .large()]
-            controller.prefersGrabberVisible = true
-        }
-        present(navigation, animated: true)
-        sheet.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: room.localParticipant.identity?.stringValue ?? "")
+        presentSheet(sheet, detents: [.medium(), .large()])
+        sheet.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: ownIdentity)
     }
 
     private func confirmRemove(identity: String, name: String) {
@@ -764,7 +1014,7 @@ final class OnlineMeetingViewController: UIViewController {
         topPresenter.present(alert, animated: true)
     }
 
-    /// The people sheet when open, otherwise this screen.
+    /// The open sheet when there is one, otherwise this screen.
     private var topPresenter: UIViewController {
         var top: UIViewController = self
         while let presented = top.presentedViewController { top = presented }
@@ -815,17 +1065,15 @@ final class OnlineMeetingViewController: UIViewController {
     }
 
     private func showReaction(_ emoji: String, from name: String) {
-        let bubble = PaddingLabel()
-        bubble.text = "\(name) \(emoji)"
-        bubble.font = .systemFont(ofSize: 15, weight: .semibold)
-        bubble.textColor = .white
-        bubble.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        bubble.layer.cornerRadius = 12
-        bubble.layer.masksToBounds = true
+        let bubble = MeetingPill(font: .systemFont(ofSize: 15, weight: .semibold), radius: 16)
+        let text = NSMutableAttributedString(string: emoji + " ", attributes: [.font: UIFont.systemFont(ofSize: 22)])
+        text.append(NSAttributedString(string: name, attributes: [.font: UIFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: UIColor.white]))
+        bubble.label.attributedText = text
         if reactionsStack.arrangedSubviews.count >= 5 { reactionsStack.arrangedSubviews.first?.removeFromSuperview() }
         reactionsStack.addArrangedSubview(bubble)
         bubble.alpha = 0
-        UIView.animate(withDuration: 0.2) { bubble.alpha = 1 }
+        bubble.transform = CGAffineTransform(translationX: 0, y: 16)
+        UIView.animate(withDuration: 0.25) { bubble.alpha = 1; bubble.transform = .identity }
         UIView.animate(withDuration: 0.5, delay: 2.6, options: []) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
     }
 
@@ -865,13 +1113,7 @@ final class OnlineMeetingViewController: UIViewController {
         let sheet = MeetingDevicesSheet(blurOn: blurOn)
         sheet.onSwitchCamera = { [weak self] in self?.switchCamera() }
         sheet.onBlur = { [weak self] on in self?.setBlur(on) }
-        let navigation = UINavigationController(rootViewController: sheet)
-        navigation.overrideUserInterfaceStyle = .dark
-        if let controller = navigation.sheetPresentationController {
-            controller.detents = [.medium()]
-            controller.prefersGrabberVisible = true
-        }
-        present(navigation, animated: true)
+        presentSheet(sheet, detents: [.medium()])
     }
 
     private func switchCamera() {
@@ -1049,115 +1291,190 @@ enum MeetingChat {
     }
 }
 
-/// The chat sheet over the meeting: messages, a text field and "Gửi".
-private final class MeetingChatPanel: UIView, UITextViewDelegate {
-    var onClose: (() -> Void)?
+/// "Trò chuyện": a native sheet over the meeting. At half height the video
+/// stays visible; typing opens it fully. Messages look like the Messages app.
+private final class MeetingChatSheet: UIViewController, UITextViewDelegate {
     var onSend: ((String, @escaping (String?) -> Void) -> Void)?
     private let scroll = UIScrollView()
     private let list = UIStackView()
     private let input = UITextView()
+    private let placeholder = UILabel()
     private let sendButton = UIButton(type: .system)
     private let errorLabel = UILabel()
+    private var inputHeight: NSLayoutConstraint?
+    private var messages: [MeetingChat.Message] = []
+    private var own = ""
+    private var sending = false
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.98)
-        layer.cornerRadius = 18
-        layer.masksToBounds = true
-        let title = UILabel()
-        title.text = "Trò chuyện"
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.textColor = .white
-        let close = UIButton(type: .system)
-        close.setTitle("Đóng", for: .normal)
-        close.tintColor = UIColor(red: 1, green: 0.54, blue: 0.57, alpha: 1)
-        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [title, UIView(), close])
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Trò chuyện"
+        view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Đóng", style: .plain, target: self, action: #selector(close))
         list.axis = .vertical
-        list.spacing = 6
+        list.spacing = 4
+        scroll.alwaysBounceVertical = true
+        scroll.keyboardDismissMode = .interactive
         scroll.addSubview(list)
+
         input.font = .preferredFont(forTextStyle: .body)
-        input.textColor = .white
-        input.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-        input.layer.cornerRadius = 12
-        input.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
+        input.adjustsFontForContentSizeCategory = true
+        input.textColor = .label
+        input.backgroundColor = .tertiarySystemFill
+        input.layer.cornerRadius = 19
+        input.layer.cornerCurve = .continuous
+        input.textContainerInset = UIEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
+        input.isScrollEnabled = false
         input.delegate = self
-        sendButton.setTitle("Gửi", for: .normal)
-        sendButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .bold)
-        sendButton.tintColor = .white
-        sendButton.backgroundColor = UIColor(red: 0.9, green: 0.19, blue: 0.23, alpha: 1)
-        sendButton.layer.cornerRadius = 12
+        input.accessibilityLabel = "Nội dung tin nhắn"
+        placeholder.text = "Nhắn cho mọi người…"
+        placeholder.font = input.font
+        placeholder.textColor = .placeholderText
+        placeholder.isUserInteractionEnabled = false
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        input.addSubview(placeholder)
+
+        var send = UIButton.Configuration.plain()
+        send.image = UIImage(systemName: "arrow.up.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 32, weight: .semibold))
+        send.contentInsets = .zero
+        sendButton.configuration = send
+        sendButton.accessibilityLabel = "Gửi"
+        sendButton.isEnabled = false
         sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
+
         errorLabel.font = .preferredFont(forTextStyle: .caption1)
-        errorLabel.textColor = UIColor(red: 1, green: 0.7, blue: 0.72, alpha: 1)
+        errorLabel.textColor = .systemRed
         errorLabel.numberOfLines = 0
         errorLabel.isHidden = true
-        let composer = UIStackView(arrangedSubviews: [input, sendButton])
-        composer.spacing = 8
-        composer.alignment = .fill
-        [header, scroll, errorLabel, composer].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
+
+        let composer = UIView()
+        composer.backgroundColor = .secondarySystemBackground
+        let separator = UIView()
+        separator.backgroundColor = .separator
+        let row = UIStackView(arrangedSubviews: [input, sendButton])
+        row.spacing = 8
+        row.alignment = .bottom
+        let column = UIStackView(arrangedSubviews: [errorLabel, row])
+        column.axis = .vertical
+        column.spacing = 6
+        [separator, column].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; composer.addSubview($0) }
+        [scroll, composer].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
         list.translatesAutoresizingMaskIntoConstraints = false
+        let height = input.heightAnchor.constraint(equalToConstant: 38)
+        inputHeight = height
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            list.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            list.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            list.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
-            list.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
-            errorLabel.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
-            errorLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            errorLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            composer.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 4),
-            composer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            composer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            composer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-            input.heightAnchor.constraint(equalToConstant: 44),
-            sendButton.widthAnchor.constraint(equalToConstant: 64),
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: composer.topAnchor),
+            list.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
+            list.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
+            list.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 14),
+            list.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -14),
+            composer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            composer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            composer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            separator.topAnchor.constraint(equalTo: composer.topAnchor),
+            separator.leadingAnchor.constraint(equalTo: composer.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: composer.trailingAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 1 / max(1, UIScreen.main.scale)),
+            column.topAnchor.constraint(equalTo: composer.topAnchor, constant: 8),
+            column.leadingAnchor.constraint(equalTo: composer.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            column.trailingAnchor.constraint(equalTo: composer.safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            // Rides on the keyboard; without it, on the safe area.
+            column.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            height,
+            sendButton.widthAnchor.constraint(equalToConstant: 38),
+            sendButton.heightAnchor.constraint(equalToConstant: 38),
+            placeholder.leadingAnchor.constraint(equalTo: input.leadingAnchor, constant: 15),
+            placeholder.topAnchor.constraint(equalTo: input.topAnchor, constant: 9),
         ])
+        render()
     }
-    required init?(coder: NSCoder) { nil }
+
+    @objc private func close() { dismiss(animated: true) }
 
     func show(_ messages: [MeetingChat.Message], own: String) {
+        self.messages = messages
+        self.own = own
+        if isViewLoaded { render() }
+    }
+
+    private func render() {
         list.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if messages.isEmpty {
-            let empty = UILabel()
-            empty.text = "Chưa có tin nhắn. Tin nhắn được lưu lại cho người vào sau."
-            empty.textColor = UIColor(white: 0.62, alpha: 1)
-            empty.font = .preferredFont(forTextStyle: .footnote)
-            empty.numberOfLines = 0
-            empty.textAlignment = .center
+        guard !messages.isEmpty else {
+            let icon = UIImageView(image: UIImage(systemName: "bubble.left.and.bubble.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34)))
+            icon.tintColor = .tertiaryLabel
+            let label = UILabel()
+            label.text = "Chưa có tin nhắn nào.\nTin nhắn được giữ lại cho người vào sau."
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.textColor = .secondaryLabel
+            label.textAlignment = .center
+            label.numberOfLines = 0
+            let empty = UIStackView(arrangedSubviews: [icon, label])
+            empty.axis = .vertical
+            empty.spacing = 10
+            empty.alignment = .center
+            empty.isLayoutMarginsRelativeArrangement = true
+            empty.layoutMargins = UIEdgeInsets(top: 36, left: 0, bottom: 0, right: 0)
             list.addArrangedSubview(empty)
             return
         }
+        var previousSender: String?
         for message in messages {
             let mine = message.employeeId == own
-            let meta = UILabel()
-            meta.text = "\(mine ? "Bạn" : message.senderName) · \(MeetingChat.clock(message.createdAt))"
-            meta.font = .systemFont(ofSize: 11, weight: .bold)
-            meta.textColor = UIColor(white: 0.73, alpha: 1)
+            let newSender = message.employeeId != previousSender
+            if newSender, let last = list.arrangedSubviews.last { list.setCustomSpacing(12, after: last) }
+            if !mine && newSender {
+                let name = UILabel()
+                name.text = message.senderName
+                name.font = .systemFont(ofSize: 12, weight: .semibold)
+                name.textColor = .secondaryLabel
+                let nameRow = UIStackView(arrangedSubviews: [name, UIView()])
+                nameRow.isLayoutMarginsRelativeArrangement = true
+                nameRow.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
+                list.addArrangedSubview(nameRow)
+                list.setCustomSpacing(3, after: nameRow)
+            }
+            previousSender = message.employeeId
             let body = UILabel()
             body.text = message.text
             body.numberOfLines = 0
-            body.textColor = .white
-            body.font = .preferredFont(forTextStyle: .subheadline)
-            let bubble = UIStackView(arrangedSubviews: [meta, body])
+            body.font = .preferredFont(forTextStyle: .body)
+            body.textColor = mine ? .white : .label
+            let time = UILabel()
+            time.text = MeetingChat.clock(message.createdAt)
+            time.font = .systemFont(ofSize: 11, weight: .medium)
+            time.textColor = mine ? UIColor.white.withAlphaComponent(0.75) : .secondaryLabel
+            time.textAlignment = .right
+            let bubble = UIStackView(arrangedSubviews: [body, time])
             bubble.axis = .vertical
-            bubble.spacing = 2
+            bubble.spacing = 1
             bubble.isLayoutMarginsRelativeArrangement = true
-            bubble.layoutMargins = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
-            bubble.backgroundColor = mine ? UIColor(red: 0.94, green: 0.27, blue: 0.3, alpha: 0.32) : UIColor.white.withAlphaComponent(0.09)
-            bubble.layer.cornerRadius = 14
+            bubble.layoutMargins = UIEdgeInsets(top: 8, left: 13, bottom: 6, right: 13)
+            bubble.backgroundColor = mine ? MeetingStyle.red : .secondarySystemFill
+            bubble.layer.cornerRadius = 18
+            bubble.layer.cornerCurve = .continuous
             let row = UIStackView(arrangedSubviews: mine ? [UIView(), bubble] : [bubble, UIView()])
-            bubble.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.85).isActive = true
+            bubble.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.8).isActive = true
             list.addArrangedSubview(row)
         }
-        layoutIfNeeded()
-        let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
+        view.layoutIfNeeded()
+        let bottom = max(0, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
         scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        guard let sheet = navigationController?.sheetPresentationController, sheet.selectedDetentIdentifier != .large else { return }
+        sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        placeholder.isHidden = !textView.text.isEmpty
+        sendButton.isEnabled = !sending && !textView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let fitting = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)).height
+        textView.isScrollEnabled = fitting > 120
+        inputHeight?.constant = min(max(38, fitting), 120)
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -1167,18 +1484,20 @@ private final class MeetingChatPanel: UIView, UITextViewDelegate {
 
     private func send() {
         let text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, sendButton.isEnabled else { return }
+        guard !text.isEmpty, !sending else { return }
+        sending = true
         sendButton.isEnabled = false
         errorLabel.isHidden = true
         onSend?(text) { [weak self] failure in
             guard let self else { return }
-            self.sendButton.isEnabled = true
+            self.sending = false
             if let failure {
                 self.errorLabel.text = failure
                 self.errorLabel.isHidden = false
             } else {
                 self.input.text = ""
             }
+            self.textViewDidChange(self.input)
         }
     }
 }
