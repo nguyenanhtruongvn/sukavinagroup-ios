@@ -310,15 +310,16 @@ struct NativeLegalView: View {
                     }
                     Text(page == .privacy ? "Quyền riêng tư tại Sukavina" : page == .support ? "Chúng tôi có thể hỗ trợ gì?" : "Kiểm soát tài khoản của bạn")
                         .font(.title2.bold())
-                    Text(page == .privacy ? "Cập nhật lần cuối: 29/07/2026" : page == .support ? "Hỗ trợ dành riêng cho nhân viên Sukavina" : "Hướng dẫn dành cho tài khoản nội bộ")
+                    Text(page == .privacy ? "Cập nhật lần cuối: 30/11/2026" : page == .support ? "Hỗ trợ dành riêng cho nhân viên Sukavina" : "Hướng dẫn dành cho tài khoản nội bộ")
                         .font(.subheadline)
                         .foregroundColor(AppTheme.muted)
 
                     if page == .privacy {
                         legalSection("Ứng dụng nội bộ", "Sukavina chỉ dành cho nhân viên và người được Công ty ủy quyền. Tài khoản do Công ty tạo, cấp và quản lý; ứng dụng không có đăng ký công khai.")
-                        legalSection("Dữ liệu được xử lý", "Hệ thống xử lý hồ sơ công việc, thông tin liên hệ, chấm công, đơn từ, lựa chọn suất ăn, thông báo và dữ liệu bảo mật cần thiết để vận hành.")
-                        legalSection("Không quảng cáo hoặc theo dõi", "Sukavina không hiển thị quảng cáo, không bán dữ liệu và không theo dõi người dùng giữa các ứng dụng hoặc website. Ứng dụng không truy cập vị trí, danh bạ hoặc micro.")
-                        legalSection("Camera", "Camera chỉ được dùng trên tài khoản nhà ăn để quét mã QR suất ăn, và chỉ khi bạn mở màn hình quét. Ứng dụng chỉ đọc nội dung mã QR, không chụp, lưu hay gửi hình ảnh. Tài khoản nhân viên không dùng camera. Bạn có thể tắt quyền này trong Cài đặt > Sukavina.")
+                        legalSection("Dữ liệu được xử lý", "Hệ thống xử lý hồ sơ công việc, thông tin liên hệ, chấm công, đơn từ, lựa chọn suất ăn, lịch họp, nội dung họp trực tuyến, thông báo và dữ liệu bảo mật cần thiết để vận hành.")
+                        legalSection("Không quảng cáo hoặc theo dõi", "Sukavina không hiển thị quảng cáo, không bán dữ liệu và không theo dõi người dùng giữa các ứng dụng hoặc website. Ứng dụng không truy cập vị trí hoặc danh bạ.")
+                        legalSection("Camera và micro", "Camera được dùng trên tài khoản nhà ăn để quét mã QR suất ăn, chỉ khi bạn mở màn hình quét; ứng dụng chỉ đọc nội dung mã QR, không chụp, lưu hay gửi hình ảnh. Camera, micro và chia sẻ màn hình được dùng khi bạn tham gia họp trực tuyến, sau khi bạn cho phép. Bạn có thể tắt các quyền này trong Cài đặt > Sukavina.")
+                        legalSection("Họp trực tuyến và biên bản", "Các cuộc họp trực tuyến được ghi âm để tạo biên bản. Máy chủ của Công ty chuyển lời nói thành văn bản và tạo bản tóm tắt bằng hệ thống AI nội bộ, không gửi cho bên thứ ba; file âm thanh được xóa ngay sau khi chuyển thành văn bản. Bản tóm tắt được gửi cho người tổ chức và những người được mời; lời thoại dạng văn bản được lưu trên hệ thống của Công ty. Hình ảnh camera và màn hình chia sẻ không được ghi lại. Tin nhắn trò chuyện trong cuộc họp được lưu để người tham gia xem lại.")
                         legalSection("Sinh trắc học", "Face ID và Touch ID được xử lý trên thiết bị. Sukavina chỉ nhận kết quả xác thực, không nhận hoặc lưu khuôn mặt, vân tay hay mẫu sinh trắc học.")
                         legalSection("Lưu trữ và quyền của nhân viên", "Dữ liệu được bảo vệ bằng HTTPS và giới hạn truy cập theo tài khoản. Nhân viên có thể yêu cầu xem, sửa hoặc xóa dữ liệu trong phạm vi cho phép; hồ sơ bắt buộc có thể được lưu theo quy định.")
                     } else if page == .support {
