@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import LiveKit
 import SwiftUI
 import UIKit
@@ -151,13 +152,23 @@ private final class OnlineMeetingRoomEvents: NSObject, RoomDelegate, @unchecked 
     var onChange: (() -> Void)?
     var onDisconnect: ((LiveKitError?) -> Void)?
     var onChat: ((Data) -> Void)?
+    /// A reaction: payload and the sender's name as LiveKit knows it.
+    var onReaction: ((Data, String) -> Void)?
 
     private func change() { DispatchQueue.main.async { [weak self] in self?.onChange?() } }
+    func room(_ room: Room, participant: Participant, didUpdateAttributes attributes: [String: String]) { change() }
+    func room(_ room: Room, participant: Participant, didUpdateConnectionQuality quality: ConnectionQuality) { change() }
     func room(_ room: Room, participantDidConnect participant: RemoteParticipant) { change() }
     func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) { change() }
     func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) { change() }
     func room(_ room: Room, didUpdateConnectionState connectionState: ConnectionState, from oldConnectionState: ConnectionState) { change() }
     func room(_ room: Room, participant: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType: EncryptionType) {
+        if topic == MeetingReactions.topic {
+            // The name comes from LiveKit (set by the server), never the payload.
+            let name = participant?.name ?? participant?.identity?.stringValue ?? ""
+            DispatchQueue.main.async { [weak self] in self?.onReaction?(data, name) }
+            return
+        }
         guard topic == MeetingChat.topic else { return }
         DispatchQueue.main.async { [weak self] in self?.onChat?(data) }
     }
@@ -171,6 +182,8 @@ private final class OnlineMeetingTile: UIView {
     let videoView = VideoView()
     private let avatar = UILabel()
     private let nameLabel = PaddingLabel()
+    private let handLabel = UILabel()
+    private let qualityDot = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -190,7 +203,14 @@ private final class OnlineMeetingTile: UIView {
         nameLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
         nameLabel.layer.cornerRadius = 8
         nameLabel.layer.masksToBounds = true
-        [videoView, avatar, nameLabel].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
+        handLabel.text = "✋"
+        handLabel.font = .systemFont(ofSize: 22)
+        handLabel.isHidden = true
+        qualityDot.layer.cornerRadius = 5
+        qualityDot.layer.borderWidth = 1.5
+        qualityDot.layer.borderColor = UIColor.black.withAlphaComponent(0.4).cgColor
+        qualityDot.isHidden = true
+        [videoView, avatar, nameLabel, handLabel, qualityDot].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
         NSLayoutConstraint.activate([
             videoView.topAnchor.constraint(equalTo: topAnchor), videoView.bottomAnchor.constraint(equalTo: bottomAnchor),
             videoView.leadingAnchor.constraint(equalTo: leadingAnchor), videoView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -199,6 +219,12 @@ private final class OnlineMeetingTile: UIView {
             nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             nameLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
             nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            handLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            handLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            qualityDot.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            qualityDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            qualityDot.widthAnchor.constraint(equalToConstant: 10),
+            qualityDot.heightAnchor.constraint(equalToConstant: 10),
         ])
     }
     required init?(coder: NSCoder) { nil }
@@ -212,6 +238,10 @@ private final class OnlineMeetingTile: UIView {
         avatar.text = OnlineMeetingViewController.initials(name)
         nameLabel.text = (participant.isMicrophoneEnabled() ? "🎙️ " : "🔇 ") + name + (isLocal ? " (Bạn)" : "")
         layer.borderWidth = participant.isSpeaking ? 2 : 0
+        handLabel.isHidden = !MeetingReactions.handRaised(participant)
+        let quality = MeetingReactions.qualityColor(participant.connectionQuality)
+        qualityDot.backgroundColor = quality
+        qualityDot.isHidden = quality == nil
     }
 }
 
@@ -238,6 +268,14 @@ final class OnlineMeetingViewController: UIViewController {
     private var unreadChat = 0
     private let chatPanel = MeetingChatPanel()
     private let chatButton = UIButton(type: .system)
+    private let handButton = UIButton(type: .system)
+    private let moreButton = UIButton(type: .system)
+    private let reactionsStack = UIStackView()
+    private var handBusy = false
+    /// Held strongly: the camera capturer keeps its processor weakly.
+    private var blurProcessor: BackgroundBlurVideoProcessor?
+    private var blurOn = false
+    private weak var peopleSheet: MeetingPeopleSheet?
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
@@ -279,6 +317,10 @@ final class OnlineMeetingViewController: UIViewController {
         events.onChat = { [weak self] data in
             guard let message = try? JSONDecoder().decode(MeetingChat.Message.self, from: data) else { return }
             self?.addChat([message], countUnread: true)
+        }
+        events.onReaction = { [weak self] data, name in
+            guard let emoji = MeetingReactions.emoji(in: data) else { return }
+            self?.showReaction(emoji, from: name)
         }
         events.onDisconnect = { [weak self] error in self?.disconnected(error) }
         room.add(delegate: events)
@@ -346,15 +388,25 @@ final class OnlineMeetingViewController: UIViewController {
         configure(cameraButton, symbol: "video.fill", title: "Camera") { [weak self] in self?.toggleCamera() }
         configure(chatButton, symbol: "bubble.left.and.bubble.right.fill", title: "Chat") { [weak self] in self?.toggleChat() }
         configure(peopleButton, symbol: "person.2.fill", title: "Mọi người") { [weak self] in self?.showPeople() }
+        configure(handButton, symbol: "hand.raised.fill", title: "Giơ tay") { [weak self] in self?.toggleHand() }
+        configure(moreButton, symbol: "ellipsis.circle.fill", title: "Thêm") {}
         configure(leaveButton, symbol: "phone.down.fill", title: "Rời họp") { [weak self] in self?.leave() }
         leaveButton.backgroundColor = UIColor(red: 0.9, green: 0.19, blue: 0.23, alpha: 1)
-        [micButton, cameraButton, chatButton, peopleButton, leaveButton].forEach(controls.addArrangedSubview)
+        // "Thêm": reactions, people and devices, so six buttons fit an iPhone SE.
+        moreButton.showsMenuAsPrimaryAction = true
+        moreButton.menu = moreMenu()
+        [micButton, cameraButton, chatButton, handButton, moreButton, leaveButton].forEach(controls.addArrangedSubview)
         controls.distribution = .fillEqually
-        controls.spacing = 10
+        controls.spacing = 6
+
+        reactionsStack.axis = .vertical
+        reactionsStack.spacing = 6
+        reactionsStack.alignment = .leading
+        reactionsStack.isUserInteractionEnabled = false
 
         let headerRow = UIStackView(arrangedSubviews: [header, countLabel])
         headerRow.alignment = .center
-        [headerRow, bannerLabel, screenContainer, scroll, statusLabel, spinner, controls].forEach {
+        [headerRow, bannerLabel, screenContainer, scroll, statusLabel, spinner, controls, reactionsStack].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
@@ -393,6 +445,9 @@ final class OnlineMeetingViewController: UIViewController {
             controls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
             controls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
             controls.heightAnchor.constraint(equalToConstant: 64),
+            reactionsStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            reactionsStack.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -12),
+            reactionsStack.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -16),
         ])
         // The shared screen takes space only while someone shares.
         screenCollapsed = screenContainer.heightAnchor.constraint(equalToConstant: 0)
@@ -433,7 +488,7 @@ final class OnlineMeetingViewController: UIViewController {
         scroll.isHidden = text != nil
         // While joining nothing can be pressed; afterwards "Rời họp" always closes.
         controls.isHidden = loading
-        [micButton, cameraButton, peopleButton].forEach { $0.isEnabled = text == nil }
+        [micButton, cameraButton, chatButton, handButton, moreButton].forEach { $0.isEnabled = text == nil }
     }
 
     private func connect() {
@@ -532,6 +587,30 @@ final class OnlineMeetingViewController: UIViewController {
         micButton.backgroundColor = micOn ? UIColor.white.withAlphaComponent(0.1) : UIColor(red: 0.35, green: 0.13, blue: 0.16, alpha: 1)
         cameraButton.configuration?.image = UIImage(systemName: cameraOn ? "video.fill" : "video.slash.fill")
         cameraButton.backgroundColor = cameraOn ? UIColor.white.withAlphaComponent(0.1) : UIColor(red: 0.35, green: 0.13, blue: 0.16, alpha: 1)
+        let raised = MeetingReactions.handRaised(local)
+        var handTitle = AttributedString(raised ? "Hạ tay" : "Giơ tay")
+        handTitle.font = .systemFont(ofSize: 11, weight: .bold)
+        handButton.configuration?.attributedTitle = handTitle
+        handButton.backgroundColor = raised ? UIColor(red: 0.85, green: 0.6, blue: 0.1, alpha: 1) : UIColor.white.withAlphaComponent(0.1)
+        // A camera turned off and on again gets a new capturer: blur it again.
+        if blurOn, let processor = blurProcessor, let track = localCameraTrack, track.processor == nil {
+            track.processor = processor
+        }
+        peopleSheet?.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: local.identity?.stringValue ?? "")
+    }
+
+    /// Raised hands first (oldest first), then everyone by name.
+    private var peopleForSheet: [Participant] {
+        participants.sorted { lhs, rhs in
+            let left = MeetingReactions.handTime(lhs), right = MeetingReactions.handTime(rhs)
+            if let left, let right { return left < right }
+            if (left != nil) != (right != nil) { return left != nil }
+            return (lhs.name ?? "") < (rhs.name ?? "")
+        }
+    }
+
+    private var localCameraTrack: LocalVideoTrack? {
+        room.localParticipant.firstCameraVideoTrack as? LocalVideoTrack
     }
 
     private func rebuildGrid(ids: [String], columns: Int) {
@@ -633,11 +712,140 @@ final class OnlineMeetingViewController: UIViewController {
     }
 
     private func showPeople() {
-        let local = room.localParticipant
-        let lines = participants.map { person in
-            (person.isMicrophoneEnabled() ? "🎙️ " : "🔇 ") + (person.name ?? "") + (person === local ? " (Bạn)" : "")
+        let sheet = MeetingPeopleSheet()
+        sheet.onMuteAll = { [weak self] in self?.control("mute-all", body: [:], done: "Đã tắt mic của mọi người.") }
+        sheet.onMute = { [weak self] identity in self?.control("mute", body: ["identity": identity], done: nil) }
+        sheet.onRemove = { [weak self] identity, name in self?.confirmRemove(identity: identity, name: name) }
+        peopleSheet = sheet
+        let navigation = UINavigationController(rootViewController: sheet)
+        navigation.overrideUserInterfaceStyle = .dark
+        if let controller = navigation.sheetPresentationController {
+            controller.detents = [.medium(), .large()]
+            controller.prefersGrabberVisible = true
         }
-        present(OnlineMeetingJoinUI.alert(lines.joined(separator: "\n")).withTitle("Người tham gia (\(lines.count))"), animated: true)
+        present(navigation, animated: true)
+        sheet.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: room.localParticipant.identity?.stringValue ?? "")
+    }
+
+    private func confirmRemove(identity: String, name: String) {
+        let alert = UIAlertController(title: "Mời \(name) ra khỏi phòng?", message: "Người này sẽ bị ngắt khỏi cuộc họp.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Mời ra", style: .destructive) { [weak self] _ in
+            self?.control("remove", body: ["identity": identity], done: nil)
+        })
+        topPresenter.present(alert, animated: true)
+    }
+
+    /// The people sheet when open, otherwise this screen.
+    private var topPresenter: UIViewController {
+        var top: UIViewController = self
+        while let presented = top.presentedViewController { top = presented }
+        return top
+    }
+
+    /// Organiser controls through the API (the server does them in LiveKit).
+    private func control(_ action: String, body: [String: Any], done: String?) {
+        Task { @MainActor in
+            do {
+                try await MeetingControl.post(action, body: body, token: join.token)
+                if let done { topPresenter.present(OnlineMeetingJoinUI.alert(done), animated: true) }
+            } catch {
+                topPresenter.present(OnlineMeetingJoinUI.alert(error.localizedDescription), animated: true)
+            }
+            refresh()
+        }
+    }
+
+    private func toggleHand() {
+        guard !handBusy else { return }
+        handBusy = true
+        let raise = !MeetingReactions.handRaised(room.localParticipant)
+        Task { @MainActor in
+            defer { handBusy = false }
+            do {
+                try await MeetingControl.post("hand", body: ["raised": raise], token: join.token)
+            } catch {
+                present(OnlineMeetingJoinUI.alert(error.localizedDescription), animated: true)
+            }
+            refresh()
+        }
+    }
+
+    // MARK: Reactions
+
+    private func sendReaction(_ emoji: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["emoji": emoji]) else { return }
+        let local = room.localParticipant
+        Task { @MainActor in
+            do {
+                try await local.publish(data: data, options: DataPublishOptions(topic: MeetingReactions.topic, reliable: true))
+                showReaction(emoji, from: "Bạn")
+            } catch {
+                present(OnlineMeetingJoinUI.alert("Không gửi được cảm xúc."), animated: true)
+            }
+        }
+    }
+
+    private func showReaction(_ emoji: String, from name: String) {
+        let bubble = PaddingLabel()
+        bubble.text = "\(name) \(emoji)"
+        bubble.font = .systemFont(ofSize: 15, weight: .semibold)
+        bubble.textColor = .white
+        bubble.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        bubble.layer.cornerRadius = 12
+        bubble.layer.masksToBounds = true
+        if reactionsStack.arrangedSubviews.count >= 5 { reactionsStack.arrangedSubviews.first?.removeFromSuperview() }
+        reactionsStack.addArrangedSubview(bubble)
+        bubble.alpha = 0
+        UIView.animate(withDuration: 0.2) { bubble.alpha = 1 }
+        UIView.animate(withDuration: 0.5, delay: 2.6, options: []) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
+    }
+
+    // MARK: "Thêm" menu and devices
+
+    private func moreMenu() -> UIMenu {
+        let reactions = UIMenu(title: "Cảm xúc", image: UIImage(systemName: "face.smiling"), children: MeetingReactions.allowed.map { emoji in
+            UIAction(title: emoji) { [weak self] _ in self?.sendReaction(emoji) }
+        })
+        let people = UIAction(title: "Mọi người", image: UIImage(systemName: "person.2.fill")) { [weak self] _ in self?.showPeople() }
+        let devices = UIAction(title: "Thiết bị", image: UIImage(systemName: "gearshape.fill")) { [weak self] _ in self?.showDevices() }
+        return UIMenu(children: [reactions, people, devices])
+    }
+
+    private func showDevices() {
+        let sheet = MeetingDevicesSheet(blurOn: blurOn)
+        sheet.onSwitchCamera = { [weak self] in self?.switchCamera() }
+        sheet.onBlur = { [weak self] on in self?.setBlur(on) }
+        let navigation = UINavigationController(rootViewController: sheet)
+        navigation.overrideUserInterfaceStyle = .dark
+        if let controller = navigation.sheetPresentationController {
+            controller.detents = [.medium()]
+            controller.prefersGrabberVisible = true
+        }
+        present(navigation, animated: true)
+    }
+
+    private func switchCamera() {
+        guard let capturer = localCameraTrack?.capturer as? CameraCapturer else {
+            topPresenter.present(OnlineMeetingJoinUI.alert("Hãy bật camera trước khi đổi camera."), animated: true)
+            return
+        }
+        Task { @MainActor in
+            do { _ = try await capturer.switchCameraPosition() } catch {
+                topPresenter.present(OnlineMeetingJoinUI.alert("Không đổi được camera."), animated: true)
+            }
+        }
+    }
+
+    private func setBlur(_ on: Bool) {
+        blurOn = on
+        if on {
+            let processor = blurProcessor ?? BackgroundBlurVideoProcessor()
+            blurProcessor = processor
+            localCameraTrack?.processor = processor
+        } else {
+            localCameraTrack?.processor = nil
+        }
     }
 
     private func leave() {
@@ -924,4 +1132,206 @@ private final class MeetingChatPanel: UIView, UITextViewDelegate {
             }
         }
     }
+}
+
+
+/// Raise hand, reactions and connection quality helpers.
+enum MeetingReactions {
+    static let topic = "sukavina.reaction"
+    static let allowed = ["👍", "👏", "❤️", "😂", "😮", "🎉"]
+
+    /// The reaction in a data message, only if it is one of `allowed`.
+    static func emoji(in data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let emoji = object["emoji"] as? String, allowed.contains(emoji) else { return nil }
+        return emoji
+    }
+
+    /// When the hand went up (attribute `hand`, set by the server), or nil.
+    static func handTime(_ participant: Participant) -> Double? {
+        guard let value = participant.attributes["hand"], !value.isEmpty else { return nil }
+        return Double(value) ?? 0
+    }
+
+    static func handRaised(_ participant: Participant) -> Bool { handTime(participant) != nil }
+
+    static func qualityColor(_ quality: ConnectionQuality) -> UIColor? {
+        switch quality {
+        case .excellent: return UIColor(red: 0.18, green: 0.83, blue: 0.5, alpha: 1)
+        case .good: return UIColor(red: 1, green: 0.75, blue: 0.2, alpha: 1)
+        case .poor: return UIColor(red: 0.95, green: 0.3, blue: 0.3, alpha: 1)
+        case .lost: return UIColor(white: 0.55, alpha: 1)
+        default: return nil
+        }
+    }
+
+    static func qualityText(_ quality: ConnectionQuality) -> String? {
+        switch quality {
+        case .excellent: return "mạng tốt"
+        case .good: return "mạng khá"
+        case .poor: return "mạng yếu"
+        case .lost: return "mất kết nối"
+        default: return nil
+        }
+    }
+}
+
+/// POST meeting-control/<action> with the meeting's own token.
+enum MeetingControl {
+    private struct ErrorBody: Decodable { let message: String? }
+
+    static func post(_ action: String, body: [String: Any], token: String) async throws {
+        guard let url = URL(string: "meeting-control/\(action)", relativeTo: SukavinaServer.api) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue(token, forHTTPHeaderField: "X-Meeting-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await NetworkSessions.api.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.message ?? "Không thực hiện được (\(status))."
+            throw NSError(domain: "MeetingControl", code: status, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+}
+
+/// "Mọi người": hands first; the organiser can mute everyone, mute one
+/// person or remove them.
+private final class MeetingPeopleSheet: UITableViewController {
+    var onMuteAll: (() -> Void)?
+    var onMute: ((String) -> Void)?
+    var onRemove: ((String, String) -> Void)?
+    private struct Row { let identity: String; let name: String; let mic: Bool; let hand: Bool; let quality: String?; let isSelf: Bool }
+    private var rows: [Row] = []
+    private var isOrganizer = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "person")
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Đóng", style: .plain, target: self, action: #selector(close))
+    }
+
+    @objc private func close() { dismiss(animated: true) }
+
+    func reload(people: [Participant], isOrganizer: Bool, ownIdentity: String) {
+        self.isOrganizer = isOrganizer
+        rows = people.map { person in
+            let identity = person.identity?.stringValue ?? ""
+            return Row(identity: identity, name: person.name ?? identity, mic: person.isMicrophoneEnabled(),
+                       hand: MeetingReactions.handRaised(person), quality: MeetingReactions.qualityText(person.connectionQuality),
+                       isSelf: identity == ownIdentity)
+        }
+        title = "Người tham gia (\(rows.count))"
+        navigationItem.rightBarButtonItem = isOrganizer
+            ? UIBarButtonItem(title: "Tắt mic tất cả", style: .plain, target: self, action: #selector(muteAll))
+            : nil
+        guard isViewLoaded else { return }
+        tableView.reloadData()
+    }
+
+    @objc private func muteAll() { onMuteAll?() }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "person", for: indexPath)
+        let row = rows[indexPath.row]
+        var content = cell.defaultContentConfiguration()
+        content.text = (row.hand ? "✋ " : "") + row.name + (row.isSelf ? " (Bạn)" : "")
+        content.secondaryText = [row.mic ? "🎙️ đang bật mic" : "🔇 tắt mic", row.quality].compactMap { $0 }.joined(separator: " · ")
+        cell.contentConfiguration = content
+        cell.accessoryType = isOrganizer && !row.isSelf ? .detailButton : .none
+        cell.selectionStyle = isOrganizer && !row.isSelf ? .default : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        showActions(for: indexPath)
+    }
+
+    override func tableView(_ tableView: UITableView, accessoryButtonTappedForRowWith indexPath: IndexPath) {
+        showActions(for: indexPath)
+    }
+
+    private func showActions(for indexPath: IndexPath) {
+        guard isOrganizer, rows.indices.contains(indexPath.row) else { return }
+        let row = rows[indexPath.row]
+        guard !row.isSelf else { return }
+        let sheet = UIAlertController(title: row.name, message: nil, preferredStyle: .actionSheet)
+        if row.mic {
+            sheet.addAction(UIAlertAction(title: "Tắt mic", style: .default) { [weak self] _ in self?.onMute?(row.identity) })
+        }
+        sheet.addAction(UIAlertAction(title: "Mời ra", style: .destructive) { [weak self] _ in self?.onRemove?(row.identity, row.name) })
+        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        if let popover = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) {
+            popover.sourceView = cell
+            popover.sourceRect = cell.bounds
+        }
+        present(sheet, animated: true)
+    }
+}
+
+/// "Thiết bị": front/back camera, background blur and audio output.
+private final class MeetingDevicesSheet: UIViewController {
+    var onSwitchCamera: (() -> Void)?
+    var onBlur: ((Bool) -> Void)?
+    private let blurSwitch = UISwitch()
+
+    init(blurOn: Bool) {
+        super.init(nibName: nil, bundle: nil)
+        blurSwitch.isOn = blurOn
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Thiết bị"
+        view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Đóng", style: .plain, target: self, action: #selector(close))
+
+        var cameraConfig = UIButton.Configuration.tinted()
+        cameraConfig.title = "Đổi camera trước / sau"
+        cameraConfig.image = UIImage(systemName: "arrow.triangle.2.circlepath.camera")
+        cameraConfig.imagePadding = 8
+        let cameraButton = UIButton(configuration: cameraConfig)
+        cameraButton.addAction(UIAction { [weak self] _ in self?.onSwitchCamera?() }, for: .touchUpInside)
+
+        let blurLabel = UILabel()
+        blurLabel.text = "Làm mờ nền"
+        blurLabel.font = .preferredFont(forTextStyle: .body)
+        blurSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onBlur?(self.blurSwitch.isOn)
+        }, for: .valueChanged)
+        let blurRow = UIStackView(arrangedSubviews: [blurLabel, UIView(), blurSwitch])
+
+        let audioLabel = UILabel()
+        audioLabel.text = "Âm thanh ra (loa, tai nghe, Bluetooth)"
+        audioLabel.font = .preferredFont(forTextStyle: .body)
+        audioLabel.numberOfLines = 0
+        let routePicker = AVRoutePickerView()
+        routePicker.tintColor = .label
+        routePicker.activeTintColor = .systemGreen
+        routePicker.translatesAutoresizingMaskIntoConstraints = false
+        routePicker.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        routePicker.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let audioRow = UIStackView(arrangedSubviews: [audioLabel, UIView(), routePicker])
+        audioRow.alignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [cameraButton, blurRow, audioRow])
+        stack.axis = .vertical
+        stack.spacing = 20
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+        ])
+    }
+
+    @objc private func close() { dismiss(animated: true) }
 }
