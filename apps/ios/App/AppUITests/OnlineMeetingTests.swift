@@ -175,6 +175,7 @@ final class OnlineMeetingTests: XCTestCase {
         signIn()
         check("signed in")
         openTab("Phòng họp")
+        expect(button(containing: "Lịch của tôi"), "rooms tab", timeout: 20)
 
         // A meeting left over from an earlier run (open now) is joined and
         // ended instead of booking another.
@@ -571,8 +572,12 @@ final class OnlineMeetingTests: XCTestCase {
         }
         let tab = app.tabBars.buttons[name].firstMatch
         expect(tab, "tab \(name)", timeout: 20)
-        tab.tap()
-        pause(2)
+        // Right after signing in the first tap can be lost: tap until selected.
+        for _ in 0..<6 where !tab.isSelected {
+            tab.tap()
+            pause(2)
+        }
+        if !tab.isSelected { print("MEETING: tab \(name) does not report selected") }
         check("tab \(name)")
     }
 
