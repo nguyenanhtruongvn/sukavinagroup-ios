@@ -354,7 +354,19 @@ final class OnlineMeetingTests: XCTestCase {
                     .map { "\($0.elementType.rawValue):\($0.label)" }
                 print("MEETING: reaction menu: \(items.joined(separator: " | "))")
             }
-            tap(menuItem(emoji), "reaction")
+            let item = menuItem(emoji)
+            expect(item, "reaction item")
+            print("MEETING: tap reaction")
+            item.tap()
+            if !live {
+                // Diagnostics: what the screen shows right after the tap.
+                for tick in 0..<6 {
+                    let texts = app.staticTexts.allElementsBoundByIndex.prefix(20).map(\.label)
+                    print("MEETING: after reaction \(tick): menu open \(app.buttons[emoji].exists), texts: \(texts.joined(separator: " | "))")
+                    if texts.contains(where: { $0.contains(emoji) }) { break }
+                    pause(0.5)
+                }
+            }
             expect(staticText(containing: emoji), "reaction bubble", timeout: 4)
             check("reaction \(emojis.firstIndex(of: emoji)! + 1)")
         }
