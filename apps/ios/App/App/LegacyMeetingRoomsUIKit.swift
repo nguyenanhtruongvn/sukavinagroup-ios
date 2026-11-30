@@ -2397,6 +2397,9 @@ private final class LegacyMeetingDetailController: UIViewController {
     private let scroll = UIScrollView()
     private let content = UIStackView()
     private var statusTimer: Timer?
+    /// "Biên bản cuộc họp" (online rooms): kept across renders so the
+    /// recording keeps playing when the schedule refreshes.
+    private var minutesCard: MeetingMinutesCardView?
 
     init(session: SessionStore, room: MeetingRoom, meeting: MeetingBooking) {
         self.session = session; self.room = room; self.meeting = meeting
@@ -2483,6 +2486,11 @@ private final class LegacyMeetingDetailController: UIViewController {
     }
 
     @objc private func close() { dismiss(animated: true) }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        minutesCard?.stop()
+    }
 
     deinit { statusTimer?.invalidate() }
 
@@ -2586,6 +2594,13 @@ private final class LegacyMeetingDetailController: UIViewController {
                 session: session, bookingID: current.id, title: current.title.isEmpty ? displayedRoom.name : current.title,
                 start: start, endedAt: current.endedAt ?? details?.endedAt, from: self
             ))
+        }
+
+        if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
+            let minutes = minutesCard ?? MeetingMinutesCardView(session: session, bookingID: details.id, accent: accent)
+            minutesCard = minutes
+            content.addArrangedSubview(minutes)
+            minutes.start()
         }
 
         if canShowMeetingControls { content.addArrangedSubview(controlCard()) }

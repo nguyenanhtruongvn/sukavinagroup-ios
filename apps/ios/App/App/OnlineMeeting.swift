@@ -19,6 +19,32 @@ struct OnlineMeetingJoin: Decodable {
     let startsAt: String?
     let endsAt: String?
     let isOrganizer: Bool?
+    /// The meeting is audio-recorded for automatic minutes (false on older servers).
+    let recording: Bool
+    /// Full names of others in this meeting who joined from the same network
+    /// (empty on older servers): they may be in the same room.
+    let nearby: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case url, token, roomName, bookingId, title, startsAt, endsAt, isOrganizer, recording, nearby
+    }
+}
+
+extension OnlineMeetingJoin {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        url = try values.decode(String.self, forKey: .url)
+        token = try values.decode(String.self, forKey: .token)
+        roomName = try values.decodeIfPresent(String.self, forKey: .roomName)
+        bookingId = try values.decodeIfPresent(String.self, forKey: .bookingId)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        startsAt = try values.decodeIfPresent(String.self, forKey: .startsAt)
+        endsAt = try values.decodeIfPresent(String.self, forKey: .endsAt)
+        isOrganizer = try values.decodeIfPresent(Bool.self, forKey: .isOrganizer)
+        // New, optional fields: a missing or odd value must never block joining.
+        recording = (try? values.decodeIfPresent(Bool.self, forKey: .recording)) ?? false
+        nearby = (try? values.decodeIfPresent([String].self, forKey: .nearby)) ?? []
+    }
 }
 
 enum OnlineMeetingRules {
@@ -61,7 +87,8 @@ enum OnlineMeetingLauncher {
     static func presentPreviewForUITests() {
         let join = OnlineMeetingJoin(
             url: "", token: "", roomName: nil, bookingId: nil,
-            title: "Xem trước họp trực tuyến", startsAt: nil, endsAt: nil, isOrganizer: true
+            title: "Xem trước họp trực tuyến", startsAt: nil, endsAt: nil, isOrganizer: true,
+            recording: true, nearby: []
         )
         let controller = OnlineMeetingViewController(join: join, fallbackTitle: "Xem trước", preview: true)
         controller.modalPresentationStyle = .fullScreen
@@ -169,12 +196,25 @@ private final class OnlineMeetingRoomEvents: NSObject, RoomDelegate, @unchecked 
     /// A reaction: payload and the sender's name as LiveKit knows it.
     var onReaction: ((Data, String) -> Void)?
 
+    /// "Ngồi cùng phòng": audio subscribed while it is on starts silent. Read
+    /// on LiveKit's thread, so behind a lock.
+    private let lock = NSLock()
+    private var silenced = false
+    var silenceRemoteAudio: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return silenced }
+        set { lock.lock(); silenced = newValue; lock.unlock() }
+    }
+
     private func change() { DispatchQueue.main.async { [weak self] in self?.onChange?() } }
     func room(_ room: Room, participant: Participant, didUpdateAttributes attributes: [String: String]) { change() }
     func room(_ room: Room, participant: Participant, didUpdateConnectionQuality quality: ConnectionQuality) { change() }
     func room(_ room: Room, participantDidConnect participant: RemoteParticipant) { change() }
     func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) { change() }
-    func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) { change() }
+    func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
+        // Set here, before the main thread runs, so not a word plays through.
+        if silenceRemoteAudio, let audio = publication.track as? RemoteAudioTrack { audio.volume = 0 }
+        change()
+    }
     func room(_ room: Room, didUpdateConnectionState connectionState: ConnectionState, from oldConnectionState: ConnectionState) { change() }
     func room(_ room: Room, participant: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType: EncryptionType) {
         if topic == MeetingReactions.topic {
@@ -405,7 +445,7 @@ private final class MeetingRoundButton: UIButton {
 final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDelegate {
     private let join: OnlineMeetingJoin
     private let fallbackTitle: String
-    private let room = Room()
+    private let room = Room(roomOptions: OnlineMeetingViewController.roomOptions)
     private let events = OnlineMeetingRoomEvents()
     private var tiles: [String: OnlineMeetingTile] = [:]
     private var tileOrder: [String] = []
@@ -430,11 +470,18 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     private var pipLeft = false
     private var pipTop = false
     private var pipDragging = false
+    /// "Ngồi cùng phòng": own micro off and everyone muted on this device.
+    private var sameRoom = false
+    /// The micro before "Ngồi cùng phòng", given back when it is turned off.
+    private var micBeforeSameRoom = true
+    /// The "recorded for minutes" note shows until then (after joining).
+    private var recordingNoteUntil: Date?
     private static let localID = "local"
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let peopleButton = UIButton(type: .system)
+    private let recordingPill = UIButton(type: .custom)
     private let banner = MeetingPill(font: .systemFont(ofSize: 13, weight: .semibold), radius: 14)
     private let stage = UIView()
     private let tileScroll = UIScrollView()
@@ -466,6 +513,19 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
+    /// Camera in 1080p; also sent as 360p and 720p layers (simulcast), so
+    /// people on a weak connection or a small tile still get a picture.
+    private static var roomOptions: RoomOptions {
+        RoomOptions(
+            defaultCameraCaptureOptions: CameraCaptureOptions(dimensions: .h1080_169),
+            defaultVideoPublishOptions: VideoPublishOptions(
+                encoding: VideoParameters.presetH1080_169.encoding,
+                simulcast: true,
+                simulcastLayers: [VideoParameters.presetH360_169, VideoParameters.presetH720_169]
+            )
+        )
+    }
+
     static func initials(_ name: String) -> String {
         let parts = name.split(whereSeparator: \.isWhitespace).suffix(2)
         let letters = parts.compactMap { $0.first.map { String($0).uppercased() } }.joined()
@@ -492,6 +552,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         UIApplication.shared.isIdleTimerDisabled = true
         if isPreview {
             joinedAt = Date()
+            noteRecordingIfNeeded()
             showStatus(nil, loading: false)
             refresh()
         } else {
@@ -536,7 +597,24 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         peopleButton.addAction(UIAction { [weak self] _ in self?.showPeople() }, for: .touchUpInside)
         peopleButton.setContentHuggingPriority(.required, for: .horizontal)
         peopleButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [titles, peopleButton])
+        // "● Ghi âm" all meeting long when the meeting is recorded for minutes.
+        var recording = UIButton.Configuration.filled()
+        var recordingTitle = AttributedString("● Ghi âm")
+        recordingTitle.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        recording.attributedTitle = recordingTitle
+        recording.baseBackgroundColor = MeetingStyle.red
+        recording.baseForegroundColor = .white
+        recording.cornerStyle = .capsule
+        recording.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 9, bottom: 4, trailing: 9)
+        recordingPill.configuration = recording
+        // A label, not a control.
+        recordingPill.isUserInteractionEnabled = false
+        recordingPill.accessibilityTraits = .staticText
+        recordingPill.accessibilityLabel = "Cuộc họp đang được ghi âm"
+        recordingPill.isHidden = !join.recording
+        recordingPill.setContentHuggingPriority(.required, for: .horizontal)
+        recordingPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [titles, recordingPill, peopleButton])
         header.alignment = .center
         header.spacing = 12
 
@@ -664,6 +742,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             do {
                 try await room.connect(url: join.url, token: join.token)
                 joinedAt = Date()
+                noteRecordingIfNeeded()
                 Task { @MainActor [weak self] in
                     guard let self, let history = try? await MeetingChat.history(token: self.join.token) else { return }
                     self.addChat(history, countUnread: false)
@@ -678,6 +757,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
                     Task { @MainActor in self?.refresh() }
                 }
                 refresh()
+                askAboutNearbyPeople()
             } catch {
                 showStatus("Không vào được cuộc họp. \(error.localizedDescription)", loading: false)
             }
@@ -687,6 +767,8 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     /// Microphone first, then camera; one retry, as right after joining the
     /// first publish can fail.
     private func enable(camera: Bool) async {
+        // "Ngồi cùng phòng" turned on while joining keeps the micro off.
+        if !camera && sameRoom { return }
         for attempt in 0..<2 {
             do {
                 if camera { try await room.localParticipant.setCamera(enabled: true) } else { try await room.localParticipant.setMicrophone(enabled: true) }
@@ -731,6 +813,8 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         let notes = [
             room.connectionState == .reconnecting ? "Đang kết nối lại…" : nil,
             local.isScreenShareEnabled() ? "Bạn đang chia sẻ màn hình cho mọi người" : nil,
+            sameRoom ? MeetingSameRoomText.bannerNote : nil,
+            recordingNoteUntil.map { Date() < $0 } == true ? "Cuộc họp được ghi âm để tạo biên bản tự động." : nil,
             mediaWarning,
             people.count == 1 && !isPreview ? "Đang chờ mọi người vào phòng…" : nil,
         ].compactMap { $0 }
@@ -925,6 +1009,15 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     // MARK: Actions
 
     private func toggleMicrophone() {
+        if sameRoom {
+            let alert = UIAlertController(title: MeetingSameRoomText.micAlertTitle, message: MeetingSameRoomText.micAlertMessage, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Tắt chế độ và bật micro", style: .default) { [weak self] _ in
+                self?.setSameRoom(false, micro: true)
+            })
+            topPresenter.present(alert, animated: true)
+            return
+        }
         let local = room.localParticipant
         Task { @MainActor in
             do { try await local.setMicrophone(enabled: !local.isMicrophoneEnabled()) } catch { present(OnlineMeetingJoinUI.alert("Không đổi được micro. Hãy cho phép dùng micro trong Cài đặt."), animated: true) }
@@ -1094,7 +1187,74 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
                 attributes: sharing ? .destructive : []
             ) { [weak self] _ in self?.toggleScreenShare() }])
         }
-        return UIMenu(children: [screen, reactions, people, devices])
+        // Built each time too, so its checkmark shows whether it is on.
+        let sameRoomItem = UIDeferredMenuElement.uncached { [weak self] completion in
+            let on = self?.sameRoom == true
+            completion([UIAction(
+                title: MeetingSameRoomText.menuTitle,
+                image: UIImage(systemName: on ? "speaker.slash.fill" : "speaker.wave.2.fill"),
+                state: on ? .on : .off
+            ) { [weak self] _ in self?.setSameRoom(!on) }])
+        }
+        return UIMenu(children: [screen, sameRoomItem, reactions, people, devices])
+    }
+
+    // MARK: "Ngồi cùng phòng"
+
+    /// Two devices in one room echo: this one stops sending (micro off) and
+    /// playing (every remote audio track at volume 0, also ones subscribed
+    /// later). Off gives back the volume and the micro as it was, or turns
+    /// the micro on when `micro` is true.
+    private func setSameRoom(_ on: Bool, micro: Bool? = nil) {
+        guard on != sameRoom else { return }
+        let local = room.localParticipant
+        if on { micBeforeSameRoom = isPreview ? true : local.isMicrophoneEnabled() }
+        sameRoom = on
+        events.silenceRemoteAudio = on
+        applyRemoteVolume()
+        refresh()
+        // The preview has no meeting to publish a micro to.
+        guard !isPreview else { return }
+        let wantMicro = on ? false : (micro ?? micBeforeSameRoom)
+        Task { @MainActor in
+            if local.isMicrophoneEnabled() != wantMicro {
+                do {
+                    try await local.setMicrophone(enabled: wantMicro)
+                } catch {
+                    if wantMicro { topPresenter.present(OnlineMeetingJoinUI.alert("Không bật được micro. Hãy cho phép dùng micro trong Cài đặt."), animated: true) }
+                }
+            }
+            refresh()
+        }
+    }
+
+    private func applyRemoteVolume() {
+        let volume: Double = sameRoom ? 0 : 1
+        for participant in room.remoteParticipants.values {
+            for publication in participant.audioTracks {
+                (publication.track as? RemoteAudioTrack)?.volume = volume
+            }
+        }
+    }
+
+    /// The server saw others in this meeting on the same network: maybe the
+    /// same room. Asked once, after joining.
+    private func askAboutNearbyPeople() {
+        guard !sameRoom, let message = MeetingSameRoomText.nearbyMessage(join.nearby) else { return }
+        let alert = UIAlertController(title: MeetingSameRoomText.nearbyTitle, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Không, tôi ngồi riêng", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Bật Ngồi cùng phòng", style: .default) { [weak self] _ in
+            self?.setSameRoom(true)
+        })
+        topPresenter.present(alert, animated: true)
+    }
+
+    /// "Cuộc họp được ghi âm…" for about 8 seconds after joining.
+    private func noteRecordingIfNeeded() {
+        guard join.recording else { return }
+        recordingNoteUntil = Date().addingTimeInterval(8)
+        // The refresh timer hides it; the preview has none, so hide it here.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.2) { [weak self] in self?.refresh() }
     }
 
     /// The iPhone's own screen: iOS asks which broadcast to start (the
