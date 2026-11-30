@@ -387,7 +387,8 @@ struct MeetingRoomCard: View {
     }
 
     private var isAvailable: Bool { availability.isAvailable }
-    private var statusColor: Color { isAvailable ? Color.green : Color.red }
+    /// Blue marks the online room's type; green/red mean free/busy.
+    private var statusColor: Color { room.online ? Color.blue : (isAvailable ? Color.green : Color.red) }
     private var cardBackground: Color {
         // Match the notification-card surface on each supported iOS design.
         if #available(iOS 26.0, *) {
@@ -456,6 +457,10 @@ struct MeetingRoomCard: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onSchedule)
 
+            if room.online, let joinable = OnlineMeetingCard.joinable(bookings, now: now) {
+                OnlineQuickJoinRow(booking: joinable, now: now)
+            }
+
             Button(action: isAvailable ? onBook : onSchedule) {
                 HStack(spacing: 7) {
                     Image(systemName: isAvailable ? "calendar.badge.plus" : "calendar")
@@ -482,7 +487,7 @@ struct MeetingRoomCard: View {
     }
 
     private var availabilityText: String {
-        room.online ? "Họp cùng lúc nhiều cuộc" : availability.text(clock: MeetingPresentation.clock)
+        room.online ? "Họp qua video · nhiều cuộc cùng lúc" : availability.text(clock: MeetingPresentation.clock)
     }
 }
 

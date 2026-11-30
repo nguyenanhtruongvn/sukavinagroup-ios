@@ -101,8 +101,11 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
     let startDate: Date?
     let endDate: Date?
 
+    /// Organiser or invited: may join the online meeting (nil on older servers).
+    let canJoin: Bool?
+
     private enum CodingKeys: String, CodingKey {
-        case id, roomId, startsAt, endsAt, title, attendeeCount, status, isMine, isOwner, organizerName
+        case id, roomId, startsAt, endsAt, title, attendeeCount, status, isMine, isOwner, organizerName, canJoin
     }
 
     init(
@@ -115,7 +118,8 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
         status: String,
         isMine: Bool?,
         isOwner: Bool?,
-        organizerName: String?
+        organizerName: String?,
+        canJoin: Bool? = nil
     ) {
         self.id = id
         self.roomId = roomId
@@ -127,6 +131,7 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
         self.isMine = isMine
         self.isOwner = isOwner
         self.organizerName = organizerName
+        self.canJoin = canJoin
         startDate = VietnamTime.date(fromISO8601: startsAt)
         endDate = VietnamTime.date(fromISO8601: endsAt)
     }
@@ -144,7 +149,8 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
             status: try values.decode(String.self, forKey: .status),
             isMine: try values.decodeIfPresent(Bool.self, forKey: .isMine),
             isOwner: try values.decodeIfPresent(Bool.self, forKey: .isOwner),
-            organizerName: try values.decodeIfPresent(String.self, forKey: .organizerName)
+            organizerName: try values.decodeIfPresent(String.self, forKey: .organizerName),
+            canJoin: try values.decodeIfPresent(Bool.self, forKey: .canJoin)
         )
     }
 }
