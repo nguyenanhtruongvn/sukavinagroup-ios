@@ -459,6 +459,11 @@ final class OnlineMeetingTests: XCTestCase {
     /// meeting can be ended only once it has started).
     private func book(title: String) -> Date? {
         guard let book = findOnScreen(button(containing: "Đặt lịch họp"), swipes: 6, timeout: 15) else {
+            // The rooms tab's buttons only (room names and actions, no
+            // personal data), to see what the tab shows instead.
+            let labels = app.buttons.allElementsBoundByIndex.prefix(60).map(\.label)
+                .filter { !$0.isEmpty && $0.count <= 40 && $0.rangeOfCharacter(from: .decimalDigits) == nil }
+            print("MEETING: rooms tab buttons: \(labels.joined(separator: " | "))")
             fail("Đặt lịch họp not found (no online room?)")
             return nil
         }
@@ -594,18 +599,30 @@ final class OnlineMeetingTests: XCTestCase {
     /// then back up as far.
     private func findOnScreen(_ element: XCUIElement, swipes: Int, timeout: TimeInterval = 5) -> XCUIElement? {
         _ = element.waitForExistence(timeout: timeout)
-        if element.exists && element.isHittable { return element }
+        if onScreen(element) { return element }
         for _ in 0..<swipes {
             app.swipeUp(velocity: .slow)
             pause(1)
-            if element.exists && element.isHittable { return element }
+            if onScreen(element) { return element }
         }
         for _ in 0..<(swipes * 2) {
             app.swipeDown(velocity: .slow)
             pause(1)
-            if element.exists && element.isHittable { return element }
+            if onScreen(element) { return element }
         }
         return nil
+    }
+
+    /// Visible (its centre on screen, clear of the tab bar). `isHittable`
+    /// is false for some SwiftUI buttons in scroll views although they work.
+    private func onScreen(_ element: XCUIElement) -> Bool {
+        guard element.exists else { return false }
+        let frame = element.frame
+        guard !frame.isEmpty, frame.minX.isFinite else { return false }
+        let centre = CGPoint(x: frame.midX, y: frame.midY)
+        let tabBar = app.tabBars.firstMatch
+        if tabBar.exists, tabBar.frame.contains(centre) { return false }
+        return app.frame.insetBy(dx: 0, dy: 40).contains(centre)
     }
 
     private func tap(_ element: XCUIElement, _ name: String) {
