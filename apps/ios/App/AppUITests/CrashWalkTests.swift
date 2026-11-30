@@ -15,6 +15,8 @@ final class CrashWalkTests: XCTestCase {
         "Gửi đơn", "Gửi", "Xác nhận", "Duyệt", "Hủy đơn", "Hủy lịch", "Bỏ lịch", "Kết thúc", "Tiếp tục họp",
         "Đổi mật khẩu", "Đăng xuất", "Yêu cầu xóa tài khoản", "Xóa vĩnh viễn", "Xóa tất cả", "Xóa",
         "Món nước", "Món chay", "Món thường", "Tăng ca", "Đặt món", "Quét mã nhận món", "Hoàn tất", "Tiếp tục đặt",
+        // Joining an online meeting connects and turns on camera and micro.
+        "Tham gia họp trực tuyến", "Rời họp",
     ]
 
     override func setUpWithError() throws {
@@ -118,6 +120,13 @@ final class CrashWalkTests: XCTestCase {
             app.swipeUp(); check("Đặt phòng: scroll")
             close()
             check("Đặt phòng: closed")
+        }
+        // "Họp trực tuyến": its booking form opens and closes like a room's.
+        if tapIfPresent("Đặt lịch họp") {
+            check("Họp trực tuyến: form")
+            app.swipeUp(); check("Họp trực tuyến: scroll")
+            close()
+            check("Họp trực tuyến: closed")
         }
     }
 

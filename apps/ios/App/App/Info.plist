@@ -33,7 +33,9 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Sukavina sử dụng Face ID để đăng nhập an toàn mà không cần nhập lại mật khẩu.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Sukavina sử dụng camera để tài khoản nhà ăn quét và xác nhận mã QR suất ăn.</string>
+	<string>Sukavina sử dụng camera để quét mã QR suất ăn và để bạn xuất hiện trong cuộc họp trực tuyến.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sukavina sử dụng micro để bạn nói trong cuộc họp trực tuyến.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

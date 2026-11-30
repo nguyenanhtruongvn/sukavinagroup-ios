@@ -61,9 +61,11 @@ struct MeetingRoom: Codable, Identifiable, Equatable {
     let capacity: Int
     let equipment: [String]
     let active: Bool
+    /// "Họp trực tuyến": meetings may overlap and are joined in the app.
+    let online: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, location, imageUrl, capacity, equipment, active
+        case id, name, location, imageUrl, capacity, equipment, active, online
     }
 
     /// Older API responses did not include `imageUrl`. Keep these rooms usable
@@ -78,6 +80,7 @@ struct MeetingRoom: Codable, Identifiable, Equatable {
         capacity = try values.decode(Int.self, forKey: .capacity)
         equipment = try values.decodeIfPresent([String].self, forKey: .equipment) ?? []
         active = try values.decodeIfPresent(Bool.self, forKey: .active) ?? true
+        online = try values.decodeIfPresent(Bool.self, forKey: .online) ?? false
     }
 }
 

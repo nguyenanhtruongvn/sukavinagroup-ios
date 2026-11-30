@@ -42,6 +42,8 @@
 		D40000000000000000000006 /* MealViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000106 /* MealViews.swift */; };
 		D40000000000000000000007 /* EmployeeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000107 /* EmployeeViews.swift */; };
 		E17000000000000000000001 /* LegacyMeetingRoomsUIKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17000000000000000000101 /* LegacyMeetingRoomsUIKit.swift */; };
+		F1A000000000000000000001 /* OnlineMeeting.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000101 /* OnlineMeeting.swift */; };
+		F1A000000000000000000002 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = F1A000000000000000000301 /* LiveKit */; };
 		D40000000000000000000008 /* RequestViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000108 /* RequestViews.swift */; };
 		D40000000000000000000009 /* NotificationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000109 /* NotificationViews.swift */; };
 		D4000000000000000000000A /* ProfileViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4000000000000000000010A /* ProfileViews.swift */; };
@@ -157,6 +159,7 @@
 		D40000000000000000000106 /* MealViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealViews.swift; sourceTree = "<group>"; };
 		D40000000000000000000107 /* EmployeeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmployeeViews.swift; sourceTree = "<group>"; };
 		E17000000000000000000101 /* LegacyMeetingRoomsUIKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyMeetingRoomsUIKit.swift; sourceTree = "<group>"; };
+		F1A000000000000000000101 /* OnlineMeeting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineMeeting.swift; sourceTree = "<group>"; };
 		D40000000000000000000108 /* RequestViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequestViews.swift; sourceTree = "<group>"; };
 		D40000000000000000000109 /* NotificationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationViews.swift; sourceTree = "<group>"; };
 		D4000000000000000000010A /* ProfileViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileViews.swift; sourceTree = "<group>"; };
@@ -205,6 +208,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F1A000000000000000000002 /* LiveKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -282,6 +286,7 @@
 				FB0000000000000000000110 /* AttendanceHistoryView.swift */,
 				FA0000000000000000000110 /* VietnamTime.swift */,
 				E17000000000000000000101 /* LegacyMeetingRoomsUIKit.swift */,
+				F1A000000000000000000101 /* OnlineMeeting.swift */,
 				D40000000000000000000108 /* RequestViews.swift */,
 				D40000000000000000000109 /* NotificationViews.swift */,
 				D4000000000000000000010A /* ProfileViews.swift */,
@@ -360,6 +365,7 @@
 			);
 			name = App;
 			packageProductDependencies = (
+				F1A000000000000000000301 /* LiveKit */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -418,6 +424,7 @@
 			);
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
+				F1A000000000000000000201 /* XCRemoteSwiftPackageReference "client-sdk-swift" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -510,6 +517,7 @@
 				FB0000000000000000000120 /* AttendanceHistoryView.swift in Sources */,
 				FA0000000000000000000120 /* VietnamTime.swift in Sources */,
 				E17000000000000000000001 /* LegacyMeetingRoomsUIKit.swift in Sources */,
+				F1A000000000000000000001 /* OnlineMeeting.swift in Sources */,
 				D40000000000000000000008 /* RequestViews.swift in Sources */,
 				D40000000000000000000009 /* NotificationViews.swift in Sources */,
 				D4000000000000000000000A /* ProfileViews.swift in Sources */,
@@ -865,6 +873,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		F1A000000000000000000201 /* XCRemoteSwiftPackageReference "client-sdk-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/livekit/client-sdk-swift";
+			requirement = {
+				kind = exactVersion;
+				version = 2.19.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F1A000000000000000000301 /* LiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F1A000000000000000000201 /* XCRemoteSwiftPackageReference "client-sdk-swift" */;
+			productName = LiveKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 	};
 	rootObject = 504EC2FC1FED79650016851F /* Project object */;

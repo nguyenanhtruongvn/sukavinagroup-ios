@@ -926,6 +926,16 @@ private struct MeetingNotificationDetail: View {
                             .font(.caption.weight(.medium)).foregroundStyle(Color(uiColor: .label))
                     }
 
+                    if let details, details.room.online, details.status != "cancelled",
+                       let startDate = details.startDate, let endDate {
+                        JoinOnlineMeetingButton(
+                            bookingID: details.id,
+                            title: details.title,
+                            startDate: startDate,
+                            endDate: endDate
+                        )
+                    }
+
                     if isEndingSoonReminder, let details, isOrganizer {
                         MeetingControlCard(
                             bookingID: details.id,
