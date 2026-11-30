@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		C10000000000000000000002 /* CrashWalkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000001 /* CrashWalkTests.swift */; };
+		C10000000000000000000012 /* OnlineMeetingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000011 /* OnlineMeetingTests.swift */; };
 		FC0000000000000000000320 /* Shared/RealtimeEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000310 /* Shared/RealtimeEvent.swift */; };
 		FC0000000000000000000220 /* Shared/RequestReasonPrefill.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000210 /* Shared/RequestReasonPrefill.swift */; };
 		FC0000000000000000000620 /* Shared/AccessTokenTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000610 /* Shared/AccessTokenTiming.swift */; };
@@ -140,6 +141,7 @@
 
 /* Begin PBXFileReference section */
 		C10000000000000000000001 /* CrashWalkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashWalkTests.swift; sourceTree = "<group>"; };
+		C10000000000000000000011 /* OnlineMeetingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineMeetingTests.swift; sourceTree = "<group>"; };
 		C10000000000000000000003 /* AppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FC0000000000000000000310 /* Shared/RealtimeEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RealtimeEvent.swift; sourceTree = "<group>"; };
 		FC0000000000000000000210 /* Shared/RequestReasonPrefill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RequestReasonPrefill.swift; sourceTree = "<group>"; };
@@ -253,6 +255,7 @@
 			isa = PBXGroup;
 			children = (
 				C10000000000000000000001 /* CrashWalkTests.swift */,
+				C10000000000000000000011 /* OnlineMeetingTests.swift */,
 			);
 			path = AppUITests;
 			sourceTree = "<group>";
@@ -540,6 +543,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C10000000000000000000002 /* CrashWalkTests.swift in Sources */,
+				C10000000000000000000012 /* OnlineMeetingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

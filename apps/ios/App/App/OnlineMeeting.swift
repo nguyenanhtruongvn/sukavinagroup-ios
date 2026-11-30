@@ -90,6 +90,9 @@ enum OnlineMeetingLauncher {
             title: "Xem trước họp trực tuyến", startsAt: nil, endsAt: nil, isOrganizer: true,
             recording: true, nearby: []
         )
+        // Every test starts with micro and camera on before joining.
+        UserDefaults.standard.removeObject(forKey: MeetingPrejoinView.micKey)
+        UserDefaults.standard.removeObject(forKey: MeetingPrejoinView.cameraKey)
         let controller = OnlineMeetingViewController(join: join, fallbackTitle: "Xem trước", preview: true)
         controller.modalPresentationStyle = .fullScreen
         topViewController()?.present(controller, animated: false)
@@ -292,6 +295,48 @@ private final class MeetingScrimView: UIView {
     required init?(coder: NSCoder) { nil }
 }
 
+/// One person as the meeting screen shows them: from LiveKit in a meeting,
+/// or made up by `MeetingSimulation` in the UI-test preview.
+private struct MeetingPerson {
+    /// The tile's key: "local" for you, otherwise the LiveKit identity.
+    let id: String
+    let identity: String
+    let name: String
+    let isLocal: Bool
+    let micOn: Bool
+    let cameraOn: Bool
+    let speaking: Bool
+    let handTime: Double?
+    let quality: ConnectionQuality
+    let camera: VideoTrack?
+    let screen: VideoTrack?
+    /// Shares their screen (`screen` is nil in the simulation).
+    let sharing: Bool
+
+    var handRaised: Bool { handTime != nil }
+}
+
+private extension MeetingPerson {
+    init(_ participant: Participant, isLocal: Bool, id: String) {
+        let identity = participant.identity?.stringValue ?? ""
+        let screen = participant.firstScreenSharePublication?.isMuted == false ? participant.firstScreenShareVideoTrack : nil
+        self.init(
+            id: id,
+            identity: identity,
+            name: participant.name?.isEmpty == false ? participant.name! : identity,
+            isLocal: isLocal,
+            micOn: participant.isMicrophoneEnabled(),
+            cameraOn: participant.isCameraEnabled(),
+            speaking: participant.isSpeaking,
+            handTime: MeetingReactions.handTime(participant),
+            quality: participant.connectionQuality,
+            camera: participant.firstCameraPublication?.isMuted == false ? participant.firstCameraVideoTrack : nil,
+            screen: screen,
+            sharing: screen != nil
+        )
+    }
+}
+
 /// One person: camera video, or initials when the camera is off.
 private final class OnlineMeetingTile: UIView {
     let videoView = VideoView()
@@ -398,30 +443,33 @@ private final class OnlineMeetingTile: UIView {
         dotTop?.constant = overlayInsets.top + 12
     }
 
-    func update(_ participant: Participant, isLocal: Bool) {
-        let name = participant.name?.isEmpty == false ? participant.name! : (participant.identity?.stringValue ?? "")
-        let camera = participant.firstCameraPublication?.isMuted == false ? participant.firstCameraVideoTrack : nil
+    func update(_ person: MeetingPerson) {
+        let isLocal = person.isLocal
+        let name = person.name
+        let camera = person.camera
         if videoView.track !== camera { videoView.track = camera }
         videoView.isHidden = camera == nil
         avatar.isHidden = camera != nil
         avatar.text = OnlineMeetingViewController.initials(name)
-        let micOn = participant.isMicrophoneEnabled()
+        let micOn = person.micOn
         micIcon.image = UIImage(systemName: micOn ? "mic.fill" : "mic.slash.fill")
         micIcon.tintColor = micOn ? .white : MeetingStyle.mutedMic
         nameLabel.text = isLocal ? "Bạn" : name
         // A border on a full-screen picture would frame the whole phone.
-        layer.borderWidth = participant.isSpeaking && !fullBleed ? 3 : 0
-        handBadge.isHidden = !MeetingReactions.handRaised(participant)
+        layer.borderWidth = person.speaking && !fullBleed ? 3 : 0
+        handBadge.isHidden = !person.handRaised
         // Only a weak or lost connection is worth a dot on the video.
         let quality: UIColor?
-        switch participant.connectionQuality {
-        case .poor, .lost: quality = MeetingReactions.qualityColor(participant.connectionQuality)
+        switch person.quality {
+        case .poor, .lost: quality = MeetingReactions.qualityColor(person.quality)
         default: quality = nil
         }
         qualityDot.backgroundColor = quality
         qualityDot.isHidden = quality == nil
         isAccessibilityElement = true
         accessibilityLabel = isLocal ? "\(name) (Bạn)" : name
+        accessibilityIdentifier = isLocal ? "Hình của bạn" : "Hình người tham gia"
+        accessibilityValue = [micOn ? "micro bật" : "micro tắt", person.handRaised ? "đang giơ tay" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -599,6 +647,9 @@ private final class MeetingPrejoinView: UIView {
         cameraButton.setSize(62)
         micButton.addAction(UIAction { [weak self] _ in self?.toggleMic() }, for: .touchUpInside)
         cameraButton.addAction(UIAction { [weak self] _ in self?.toggleCamera() }, for: .touchUpInside)
+        // Distinct from the meeting's own Micro and Camera buttons.
+        micButton.accessibilityIdentifier = "Micro trước khi vào họp"
+        cameraButton.accessibilityIdentifier = "Camera trước khi vào họp"
         [micCaption, cameraCaption].forEach {
             $0.font = .systemFont(ofSize: 13, weight: .semibold)
             $0.textColor = .white
@@ -805,6 +856,13 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     /// Debug-only preview for the UI crash walk: the screen and its sheets
     /// without connecting, so no camera, micro or meeting is involved.
     private let isPreview: Bool
+    #if DEBUG
+    /// The preview's made-up meeting (people, micro, hand, chat), so every
+    /// control works in UI tests without LiveKit or the network.
+    private var simulation: MeetingSimulation?
+    /// The shared screen in the simulation: there is no video to show.
+    private let simulatedScreen = UILabel()
+    #endif
 
     init(join: OnlineMeetingJoin, fallbackTitle: String, preview: Bool = false) {
         self.join = join
@@ -876,17 +934,28 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             screen.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             screen.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        // VoiceOver (and UI tests) must not reach the meeting's controls
+        // underneath until "Vào họp".
+        screen.accessibilityViewIsModal = true
         prejoin = screen
         screen.startPreview()
+        #if DEBUG
+        if isPreview && ProcessInfo.processInfo.arguments.contains("-UITestMeetingAutoJoin") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.begin(mic: true, camera: true) }
+        }
+        #endif
     }
 
     private func begin(mic: Bool, camera: Bool) {
+        guard let screen = prejoin else { return }
         startMic = mic
         startCamera = camera
-        let screen = prejoin
         prejoin = nil
-        UIView.animate(withDuration: 0.25, animations: { screen?.alpha = 0 }, completion: { _ in screen?.removeFromSuperview() })
+        UIView.animate(withDuration: 0.25, animations: { screen.alpha = 0 }, completion: { _ in screen.removeFromSuperview() })
         if isPreview {
+            #if DEBUG
+            simulation = MeetingSimulation(arguments: ProcessInfo.processInfo.arguments, micOn: mic, cameraOn: camera)
+            #endif
             joinedAt = Date()
             noteRecordingIfNeeded()
             showStatus(nil, loading: false)
@@ -975,6 +1044,23 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         screenContainer.isHidden = true
         screenView.layoutMode = .fit
         [screenView, screenName].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; screenContainer.addSubview($0) }
+        #if DEBUG
+        simulatedScreen.text = "🖥  Màn hình được chia sẻ (mô phỏng)"
+        simulatedScreen.font = .systemFont(ofSize: 15, weight: .semibold)
+        simulatedScreen.textColor = MeetingStyle.secondaryText
+        simulatedScreen.textAlignment = .center
+        simulatedScreen.numberOfLines = 0
+        simulatedScreen.backgroundColor = MeetingStyle.tile
+        simulatedScreen.isHidden = true
+        simulatedScreen.translatesAutoresizingMaskIntoConstraints = false
+        screenContainer.insertSubview(simulatedScreen, belowSubview: screenName)
+        NSLayoutConstraint.activate([
+            simulatedScreen.topAnchor.constraint(equalTo: screenContainer.topAnchor),
+            simulatedScreen.bottomAnchor.constraint(equalTo: screenContainer.bottomAnchor),
+            simulatedScreen.leadingAnchor.constraint(equalTo: screenContainer.leadingAnchor),
+            simulatedScreen.trailingAnchor.constraint(equalTo: screenContainer.trailingAnchor),
+        ])
+        #endif
         NSLayoutConstraint.activate([
             screenView.topAnchor.constraint(equalTo: screenContainer.topAnchor),
             screenView.bottomAnchor.constraint(equalTo: screenContainer.bottomAnchor),
@@ -1136,14 +1222,22 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
 
     // MARK: Refresh
 
-    private var participants: [Participant] {
-        [room.localParticipant as Participant] + room.remoteParticipants.values.sorted { ($0.name ?? "") < ($1.name ?? "") }
+    /// You first, then everyone else by name.
+    private var people: [MeetingPerson] {
+        #if DEBUG
+        if let simulation { return simulation.people }
+        #endif
+        let remotes = room.remoteParticipants.values
+            .sorted { ($0.name ?? "") < ($1.name ?? "") }
+            .map { MeetingPerson($0, isLocal: false, id: $0.identity?.stringValue ?? $0.sid?.stringValue ?? "?") }
+        return [MeetingPerson(room.localParticipant, isLocal: true, id: Self.localID)] + remotes
     }
 
     private func refresh() {
         guard isPreview || room.connectionState == .connected || room.connectionState == .reconnecting else { return }
-        let people = participants
+        let people = self.people
         let local = room.localParticipant
+        guard let me = people.first(where: \.isLocal) else { return }
         var count = AttributedString("\(people.count)")
         count.font = .systemFont(ofSize: 14, weight: .bold)
         peopleButton.configuration?.attributedTitle = count
@@ -1161,17 +1255,20 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         banner.isHidden = notes.isEmpty
 
         // Others' shared screen takes the stage; your own would only mirror itself.
-        let sharer = people.first { $0 !== local && $0.firstScreenSharePublication?.isMuted == false && $0.firstScreenShareVideoTrack != nil }
-        if let sharer, let track = sharer.firstScreenShareVideoTrack {
-            if screenView.track !== track { screenView.track = track }
-            screenName.label.text = "\(sharer.name ?? "") đang chia sẻ màn hình"
+        let sharer = people.first { !$0.isLocal && $0.sharing }
+        if let sharer {
+            if screenView.track !== sharer.screen { screenView.track = sharer.screen }
+            screenName.label.text = "\(sharer.name) đang chia sẻ màn hình"
             screenContainer.isHidden = false
         } else {
             screenView.track = nil
             screenContainer.isHidden = true
         }
+        #if DEBUG
+        simulatedScreen.isHidden = sharer == nil || sharer?.screen != nil
+        #endif
 
-        let ids = people.map { $0 === local ? Self.localID : ($0.identity?.stringValue ?? $0.sid?.stringValue ?? "?") }
+        let ids = people.map(\.id)
         if ids != tileOrder || (sharer != nil) != sharing {
             let first = tileOrder.isEmpty
             syncTiles(ids)
@@ -1186,26 +1283,26 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
                 }
             }
         }
-        for (index, person) in people.enumerated() {
-            tiles[ids[index]]?.update(person, isLocal: person === local)
+        for person in people {
+            tiles[person.id]?.update(person)
         }
 
-        let micOn = local.isMicrophoneEnabled()
+        let micOn = me.micOn
         micButton.setSymbol(micOn ? "mic.fill" : "mic.slash.fill")
         micButton.setOn(micOn)
         micButton.accessibilityValue = micOn ? "đang bật" : "đang tắt"
-        let cameraOn = local.isCameraEnabled()
+        let cameraOn = me.cameraOn
         cameraButton.setSymbol(cameraOn ? "video.fill" : "video.slash.fill")
         cameraButton.setOn(cameraOn)
         cameraButton.accessibilityValue = cameraOn ? "đang bật" : "đang tắt"
-        let raised = MeetingReactions.handRaised(local)
+        let raised = me.handRaised
         handButton.setLook(background: raised ? .systemYellow : MeetingStyle.control, foreground: raised ? .black : .white)
         handButton.accessibilityLabel = raised ? "Hạ tay" : "Giơ tay"
         // A camera turned off and on again gets a new capturer: blur it again.
         if blurOn, let processor = blurProcessor, let track = localCameraTrack, track.processor == nil {
             track.processor = processor
         }
-        peopleSheet?.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: local.identity?.stringValue ?? "")
+        peopleSheet?.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true)
     }
 
     /// "● 05:12": time since you joined. Online meetings have no planned
@@ -1224,12 +1321,12 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     /// Raised hands first (oldest first), then everyone by name.
-    private var peopleForSheet: [Participant] {
-        participants.sorted { lhs, rhs in
-            let left = MeetingReactions.handTime(lhs), right = MeetingReactions.handTime(rhs)
+    private var peopleForSheet: [MeetingPerson] {
+        people.sorted { lhs, rhs in
+            let left = lhs.handTime, right = rhs.handTime
             if let left, let right { return left < right }
             if (left != nil) != (right != nil) { return left != nil }
-            return (lhs.name ?? "") < (rhs.name ?? "")
+            return lhs.name < rhs.name
         }
     }
 
@@ -1378,6 +1475,13 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             topPresenter.present(alert, animated: true)
             return
         }
+        #if DEBUG
+        if let simulation {
+            simulation.micOn.toggle()
+            refresh()
+            return
+        }
+        #endif
         let local = room.localParticipant
         Task { @MainActor in
             do { try await local.setMicrophone(enabled: !local.isMicrophoneEnabled()) } catch { present(OnlineMeetingJoinUI.alert("Không đổi được micro. Hãy cho phép dùng micro trong Cài đặt."), animated: true) }
@@ -1386,6 +1490,13 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func toggleCamera() {
+        #if DEBUG
+        if let simulation {
+            simulation.cameraOn.toggle()
+            refresh()
+            return
+        }
+        #endif
         let local = room.localParticipant
         Task { @MainActor in
             do { try await local.setCamera(enabled: !local.isCameraEnabled()) } catch { present(OnlineMeetingJoinUI.alert("Không đổi được camera. Hãy cho phép dùng camera trong Cài đặt."), animated: true) }
@@ -1395,7 +1506,12 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
 
     // MARK: Chat
 
-    private var ownIdentity: String { room.localParticipant.identity?.stringValue ?? "" }
+    private var ownIdentity: String {
+        #if DEBUG
+        if simulation != nil { return MeetingSimulation.ownIdentity }
+        #endif
+        return room.localParticipant.identity?.stringValue ?? ""
+    }
 
     private func addChat(_ incoming: [MeetingChat.Message], countUnread: Bool) {
         let known = Set(chatMessages.map(\.id))
@@ -1417,6 +1533,17 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         let sheet = MeetingChatSheet()
         sheet.onSend = { [weak self] text, done in
             guard let self else { return }
+            #if DEBUG
+            if let simulation = self.simulation {
+                self.addChat([simulation.message(text, mine: true)], countUnread: false)
+                done(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                    guard let self, let simulation = self.simulation else { return }
+                    self.addChat([simulation.message("Đã nhận: \(text)", mine: false)], countUnread: true)
+                }
+                return
+            }
+            #endif
             Task { @MainActor in
                 do {
                     let sent = try await MeetingChat.send(token: self.join.token, text: text)
@@ -1466,7 +1593,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         sheet.onRemove = { [weak self] identity, name in self?.confirmRemove(identity: identity, name: name) }
         peopleSheet = sheet
         presentSheet(sheet, detents: [.medium(), .large()])
-        sheet.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true, ownIdentity: ownIdentity)
+        sheet.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true)
     }
 
     private func confirmRemove(identity: String, name: String) {
@@ -1487,6 +1614,14 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
 
     /// Organiser controls through the API (the server does them in LiveKit).
     private func control(_ action: String, body: [String: Any], done: String?) {
+        #if DEBUG
+        if let simulation {
+            simulation.control(action, identity: body["identity"] as? String)
+            if let done { topPresenter.present(OnlineMeetingJoinUI.alert(done), animated: true) }
+            refresh()
+            return
+        }
+        #endif
         Task { @MainActor in
             do {
                 try await MeetingControl.post(action, body: body, token: join.token)
@@ -1499,6 +1634,13 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func toggleHand() {
+        #if DEBUG
+        if let simulation {
+            simulation.handTime = simulation.handTime == nil ? Date().timeIntervalSince1970 : nil
+            refresh()
+            return
+        }
+        #endif
         guard !handBusy else { return }
         handBusy = true
         let raise = !MeetingReactions.handRaised(room.localParticipant)
@@ -1516,6 +1658,12 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     // MARK: Reactions
 
     private func sendReaction(_ emoji: String) {
+        #if DEBUG
+        if simulation != nil {
+            showReaction(emoji, from: "Bạn")
+            return
+        }
+        #endif
         guard let data = try? JSONSerialization.data(withJSONObject: ["emoji": emoji]) else { return }
         let local = room.localParticipant
         Task { @MainActor in
@@ -1538,7 +1686,12 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         bubble.alpha = 0
         bubble.transform = CGAffineTransform(translationX: 0, y: 16)
         UIView.animate(withDuration: 0.25) { bubble.alpha = 1; bubble.transform = .identity }
-        UIView.animate(withDuration: 0.5, delay: 2.6, options: []) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
+        // A timer, not a delayed animation: a 3-second animation keeps the
+        // screen "busy" for accessibility and UI tests the whole time.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak bubble] in
+            guard let bubble, bubble.superview != nil else { return }
+            UIView.animate(withDuration: 0.5) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
+        }
     }
 
     // MARK: "Thêm" menu and devices
@@ -1579,6 +1732,15 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     private func setSameRoom(_ on: Bool, micro: Bool? = nil) {
         guard on != sameRoom else { return }
         let local = room.localParticipant
+        #if DEBUG
+        if let simulation {
+            if on { micBeforeSameRoom = simulation.micOn }
+            sameRoom = on
+            simulation.micOn = on ? false : (micro ?? micBeforeSameRoom)
+            refresh()
+            return
+        }
+        #endif
         if on { micBeforeSameRoom = isPreview ? true : local.isMicrophoneEnabled() }
         sameRoom = on
         events.silenceRemoteAudio = on
@@ -1632,6 +1794,8 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     /// "Sukavina chia sẻ màn hình" extension); LiveKit then publishes the
     /// frames as this meeting's screen share and unpublishes them when it ends.
     private func toggleScreenShare() {
+        // The preview has no meeting to share into.
+        guard !isPreview else { return }
         BroadcastManager.shared.shouldPublishTrack = true
         if BroadcastManager.shared.isBroadcasting {
             BroadcastManager.shared.requestStop()
@@ -1648,6 +1812,8 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func switchCamera() {
+        // The preview has no camera.
+        guard !isPreview else { return }
         guard let capturer = localCameraTrack?.capturer as? CameraCapturer else {
             topPresenter.present(OnlineMeetingJoinUI.alert("Hãy bật camera trước khi đổi camera."), animated: true)
             return
@@ -2115,13 +2281,12 @@ private final class MeetingPeopleSheet: UITableViewController {
 
     @objc private func close() { dismiss(animated: true) }
 
-    func reload(people: [Participant], isOrganizer: Bool, ownIdentity: String) {
+    func reload(people: [MeetingPerson], isOrganizer: Bool) {
         self.isOrganizer = isOrganizer
         rows = people.map { person in
-            let identity = person.identity?.stringValue ?? ""
-            return Row(identity: identity, name: person.name ?? identity, mic: person.isMicrophoneEnabled(),
-                       hand: MeetingReactions.handRaised(person), quality: MeetingReactions.qualityText(person.connectionQuality),
-                       isSelf: identity == ownIdentity)
+            Row(identity: person.identity, name: person.name, mic: person.micOn,
+                hand: person.handRaised, quality: MeetingReactions.qualityText(person.quality),
+                isSelf: person.isLocal)
         }
         title = "Người tham gia (\(rows.count))"
         navigationItem.rightBarButtonItem = isOrganizer
@@ -2236,3 +2401,100 @@ private final class MeetingDevicesSheet: UIViewController {
 
     @objc private func close() { dismiss(animated: true) }
 }
+
+#if DEBUG
+/// UI tests only (launch argument -UITestOnlineMeetingPreview): a meeting
+/// without LiveKit or the network. `-UITestMeetingPeople <n>` puts n people
+/// in it (you and n - 1 made-up colleagues; some with the micro off, a raised
+/// hand, speaking or a weak connection) and `-UITestMeetingShare` has the
+/// first colleague share their screen. Not in Release builds.
+private final class MeetingSimulation {
+    static let ownIdentity = "sim-self"
+    private static let names = [
+        "Nguyễn Văn An", "Trần Thị Bình", "Lê Hoàng Cường", "Phạm Thu Dung", "Hoàng Minh Đức", "Vũ Thị Hà",
+        "Đặng Quốc Huy", "Bùi Thanh Lan", "Đỗ Mạnh Khoa", "Ngô Thị Mai", "Dương Văn Nam",
+    ]
+
+    struct Colleague {
+        let identity: String
+        let name: String
+        var micOn: Bool
+        let speaking: Bool
+        var handTime: Double?
+        let quality: ConnectionQuality
+        let sharing: Bool
+    }
+
+    var micOn: Bool
+    var cameraOn: Bool
+    var handTime: Double?
+    private(set) var colleagues: [Colleague]
+    private var messageCount = 0
+
+    init(arguments: [String], micOn: Bool, cameraOn: Bool) {
+        self.micOn = micOn
+        self.cameraOn = cameraOn
+        var count = 1
+        if let index = arguments.firstIndex(of: "-UITestMeetingPeople"), arguments.indices.contains(index + 1) {
+            count = Int(arguments[index + 1]) ?? 1
+        }
+        let share = arguments.contains("-UITestMeetingShare")
+        // Someone has to share the screen.
+        let total = min(max(count, share ? 2 : 1), Self.names.count + 1)
+        let now = Date().timeIntervalSince1970
+        colleagues = (0..<(total - 1)).map { index in
+            Colleague(
+                identity: "sim-\(index + 1)",
+                name: Self.names[index],
+                micOn: index % 3 != 1,
+                speaking: index == 0,
+                handTime: index == 2 ? now - 30 : nil,
+                quality: index == 3 ? .poor : .excellent,
+                sharing: share && index == 0
+            )
+        }
+    }
+
+    var people: [MeetingPerson] {
+        let me = MeetingPerson(
+            id: "local", identity: Self.ownIdentity, name: "Tôi", isLocal: true, micOn: micOn, cameraOn: cameraOn,
+            speaking: false, handTime: handTime, quality: .excellent, camera: nil, screen: nil, sharing: false
+        )
+        return [me] + colleagues.sorted { $0.name < $1.name }.map {
+            MeetingPerson(
+                id: $0.identity, identity: $0.identity, name: $0.name, isLocal: false, micOn: $0.micOn, cameraOn: false,
+                speaking: $0.speaking, handTime: $0.handTime, quality: $0.quality, camera: nil, screen: nil, sharing: $0.sharing
+            )
+        }
+    }
+
+    /// The organiser's controls, done here instead of by the server.
+    func control(_ action: String, identity: String?) {
+        switch action {
+        case "mute-all":
+            for index in colleagues.indices { colleagues[index].micOn = false }
+        case "mute":
+            if let index = colleagues.firstIndex(where: { $0.identity == identity }) { colleagues[index].micOn = false }
+        case "remove":
+            colleagues.removeAll { $0.identity == identity }
+        default:
+            break
+        }
+    }
+
+    /// A chat message: yours, or a reply from the first colleague.
+    func message(_ text: String, mine: Bool) -> MeetingChat.Message {
+        messageCount += 1
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let sender = colleagues.first.map { ($0.identity, $0.name) } ?? ("sim-1", Self.names[0])
+        return MeetingChat.Message(
+            id: "sim-message-\(messageCount)",
+            employeeId: mine ? Self.ownIdentity : sender.0,
+            senderName: mine ? "Tôi" : sender.1,
+            text: text,
+            createdAt: formatter.string(from: Date())
+        )
+    }
+}
+#endif
