@@ -70,4 +70,13 @@ jobs:
           APP_PATH='build/DerivedData/Build/Products/Release-iphoneos/App.app'
           test -d "$APP_PATH"
           test -d "$APP_PATH/PlugIns/AttendanceWidget.appex"
-          echo "App and AttendanceWidget compiled."
+          test -d "$APP_PATH/PlugIns/BroadcastUpload.appex"
+          echo "App, AttendanceWidget and BroadcastUpload compiled."
+
+      # Debug-only code (e.g. the UI-test meeting preview) and the crash-walk
+      # UI tests are not in the Release build: compile them too (no run).
+      - name: Compile Debug app and UI tests for the simulator (no run)
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project apps/ios/App/App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedDataDebug CODE_SIGNING_ALLOWED=NO build-for-testing
