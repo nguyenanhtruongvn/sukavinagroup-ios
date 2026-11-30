@@ -492,7 +492,7 @@ struct MeetingRoomCard: View {
     }
 
     private var availabilityText: String {
-        room.online ? "Họp qua video · nhiều cuộc cùng lúc" : availability.text(clock: MeetingPresentation.clock)
+        room.online ? "Họp qua video" : availability.text(clock: MeetingPresentation.clock)
     }
 }
 

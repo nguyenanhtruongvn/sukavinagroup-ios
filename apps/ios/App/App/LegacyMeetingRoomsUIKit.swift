@@ -789,7 +789,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
         joinable = room.online && onJoin != nil ? OnlineMeetingCard.joinable(bookings, now: now) : nil
         // "Họp trực tuyến" hosts many meetings at once: never "Đang họp".
         let status = room.online
-            ? (available: true, text: joinable.map { OnlineMeetingCard.status($0, now: now) } ?? "Họp qua video · nhiều cuộc cùng lúc")
+            ? (available: true, text: joinable.map { OnlineMeetingCard.status($0, now: now) } ?? "Họp qua video")
             : LegacyMeetingUI.roomStatus(bookings: bookings, day: day, now: now)
         available = status.available
 
