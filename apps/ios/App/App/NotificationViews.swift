@@ -927,12 +927,12 @@ private struct MeetingNotificationDetail: View {
                     }
 
                     if let details, details.room.online, details.status != "cancelled",
-                       let startDate = details.startDate, let endDate {
+                       let startDate = details.startDate {
                         JoinOnlineMeetingButton(
                             bookingID: details.id,
                             title: details.title,
                             startDate: startDate,
-                            endDate: endDate
+                            endedAt: currentScheduleBooking?.endedAt ?? details.endedAt
                         )
                     }
 

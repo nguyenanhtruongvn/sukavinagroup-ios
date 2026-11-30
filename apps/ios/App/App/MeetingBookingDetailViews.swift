@@ -149,7 +149,9 @@ struct MeetingBookingDetailSheet: View {
                                     bookingID: currentBooking.id,
                                     roomId: currentBooking.roomId,
                                     roomName: displayedRoom.name,
-                                    endDate: endDate
+                                    endDate: endDate,
+                                    isOnline: displayedRoom.online,
+                                    endedAt: currentBooking.endedAt ?? details?.endedAt
                                 )
                             } else {
                                 Button(role: .destructive) {
@@ -166,12 +168,12 @@ struct MeetingBookingDetailSheet: View {
                             }
                         }
                     }
-                    if displayedRoom.online, currentBooking.status != "cancelled", let startDate, let endDate {
+                    if displayedRoom.online, currentBooking.status != "cancelled", let startDate {
                         JoinOnlineMeetingButton(
                             bookingID: currentBooking.id,
                             title: currentBooking.title.isEmpty ? displayedRoom.name : currentBooking.title,
                             startDate: startDate,
-                            endDate: endDate
+                            endedAt: currentBooking.endedAt ?? details?.endedAt
                         )
                     }
                     Text("Thông tin được đồng bộ theo thời gian thực.")
@@ -245,6 +247,9 @@ struct MeetingControlCard: View {
     let roomId: String
     let roomName: String
     let endDate: Date?
+    /// Online meetings run until ended: no automatic end, no extension.
+    var isOnline = false
+    var endedAt: String?
     @State private var extensionMinutes = MeetingExtension.step
     @State private var submittingAction: String?
     @State private var confirmingEnd = false
@@ -273,7 +278,7 @@ struct MeetingControlCard: View {
         // meeting view types (see LegacyMeetingRoomsUIKitView).
         TimelineView(.explicit(upcomingDates([endDate]))) { _ in
             // The context date may be a future refresh deadline, not "now".
-            AnyView(card(ended: MeetingBookingTime.hasEnded(end: endDate, now: Date())))
+            AnyView(card(ended: isOnline ? endedAt != nil : MeetingBookingTime.hasEnded(end: endDate, now: Date())))
         }
     }
 
@@ -301,7 +306,10 @@ struct MeetingControlCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
-                if maximumExtensionMinutes >= MeetingExtension.step {
+                if isOnline {
+                    // Nothing to extend: the meeting runs until "Kết thúc cuộc họp".
+                    EmptyView()
+                } else if maximumExtensionMinutes >= MeetingExtension.step {
                     Stepper(
                         value: $extensionMinutes,
                         in: MeetingExtension.step...maximumExtensionMinutes,

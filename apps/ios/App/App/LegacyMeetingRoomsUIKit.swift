@@ -2418,7 +2418,10 @@ private final class LegacyMeetingDetailController: UIViewController {
         session.meetings.bookings.first(where: { $0.id == meeting.id }) ?? meeting
     }
     private var displayedRoom: MeetingRoom { details?.room ?? room }
-    private var meetingEnded: Bool { MeetingBookingTime.hasEnded(end: current.endDate, now: Date()) }
+    /// Online meetings run until ended (`endedAt`), not until the planned end.
+    private var meetingEnded: Bool {
+        displayedRoom.online ? current.endedAt != nil || details?.endedAt != nil : MeetingBookingTime.hasEnded(end: current.endDate, now: Date())
+    }
     private var dateTitle: String { MeetingDetailRules.dateTitle(start: current.startDate) }
     private var durationTitle: String { MeetingDetailRules.durationTitle(start: current.startDate, end: current.endDate) }
     private var canCancel: Bool {
@@ -2578,9 +2581,10 @@ private final class LegacyMeetingDetailController: UIViewController {
             content.addArrangedSubview(loading)
         }
 
-        if displayedRoom.online, current.status != "cancelled", let start = current.startDate, let end = current.endDate, end > Date() {
+        if displayedRoom.online, current.status != "cancelled", let start = current.startDate, !meetingEnded {
             content.addArrangedSubview(OnlineMeetingJoinUI.button(
-                session: session, bookingID: current.id, title: current.title.isEmpty ? displayedRoom.name : current.title, start: start, end: end, from: self
+                session: session, bookingID: current.id, title: current.title.isEmpty ? displayedRoom.name : current.title,
+                start: start, endedAt: current.endedAt ?? details?.endedAt, from: self
             ))
         }
 
@@ -2663,7 +2667,9 @@ private final class LegacyMeetingDetailController: UIViewController {
                 let error = label(controlError, style: .caption1, weight: .semibold, color: .systemRed)
                 rows.append(padded(error, background: UIColor.systemRed.withAlphaComponent(0.1), radius: 12, inset: 10))
             }
-            if maximumExtensionMinutes >= 5 {
+            if displayedRoom.online {
+                // Nothing to extend: an online meeting runs until it is ended.
+            } else if maximumExtensionMinutes >= 5 {
                 // Apple's stepper, as on iOS 18.
                 let amount = label("Gia hạn thêm \(extensionMinutes) phút", style: .subheadline, weight: .bold, color: green)
                 let stepper = UIStepper()
