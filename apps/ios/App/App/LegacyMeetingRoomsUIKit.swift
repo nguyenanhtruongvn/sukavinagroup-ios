@@ -1651,7 +1651,8 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
         expected.backgroundColor = red.withAlphaComponent(0.08)
         expected.layer.cornerRadius = 13
         expected.layer.cornerCurve = .continuous
-        card.addArrangedSubview(expected)
+        // Online meetings: the start is chosen just above and there is no end.
+        if !room.online { card.addArrangedSubview(expected) }
         return card
     }
 
