@@ -60,6 +60,9 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		A10000000000000000000001 /* AttendanceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* AttendanceWidget.swift */; };
 		A10000000000000000000003 /* AttendanceWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000004 /* AttendanceWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F2B000000000000000000001 /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B000000000000000000101 /* SampleHandler.swift */; };
+		F2B000000000000000000002 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = F2B000000000000000000302 /* LiveKit */; };
+		F2B000000000000000000003 /* BroadcastUpload.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F2B000000000000000000004 /* BroadcastUpload.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B20000000000000000000010 /* App PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000011 /* App PrivacyInfo.xcprivacy */; };
 		F8E10000000000000000000E /* celebration_birthday.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = F7E10000000000000000000E /* celebration_birthday.mp3 */; };
 		F8E20000000000000000000E /* celebration_christmas.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = F7E20000000000000000000E /* celebration_christmas.mp3 */; };
@@ -92,6 +95,13 @@
 			remoteGlobalIDString = A10000000000000000000006;
 			remoteInfo = AttendanceWidget;
 		};
+		F2B000000000000000000005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F2B000000000000000000006;
+			remoteInfo = BroadcastUpload;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -102,6 +112,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A10000000000000000000003 /* AttendanceWidget.appex in Embed App Extensions */,
+				F2B000000000000000000003 /* BroadcastUpload.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -176,6 +187,10 @@
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000002 /* AttendanceWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttendanceWidget.swift; sourceTree = "<group>"; };
 		A10000000000000000000004 /* AttendanceWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AttendanceWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2B000000000000000000004 /* BroadcastUpload.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BroadcastUpload.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2B000000000000000000101 /* SampleHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
+		F2B000000000000000000008 /* Broadcast Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Broadcast Info.plist"; path = Info.plist; sourceTree = "<group>"; };
+		F2B000000000000000000009 /* BroadcastUpload.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BroadcastUpload.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000008 /* Widget Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000009 /* AttendanceWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AttendanceWidget.entitlements; sourceTree = "<group>"; };
 		A1000000000000000000000A /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
@@ -212,6 +227,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F2B00000000000000000000B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2B000000000000000000002 /* LiveKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1000000000000000000000B /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -236,6 +259,7 @@
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				A1000000000000000000000C /* AttendanceWidget */,
+				F2B00000000000000000000C /* BroadcastUpload */,
 				C10000000000000000000004 /* AppUITests */,
 				504EC3051FED79650016851F /* Products */,
 			);
@@ -246,6 +270,7 @@
 			children = (
 				504EC3041FED79650016851F /* App.app */,
 				A10000000000000000000004 /* AttendanceWidget.appex */,
+				F2B000000000000000000004 /* BroadcastUpload.appex */,
 				C10000000000000000000003 /* AppUITests.xctest */,
 			);
 			name = Products;
@@ -317,6 +342,16 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		F2B00000000000000000000C /* BroadcastUpload */ = {
+			isa = PBXGroup;
+			children = (
+				F2B000000000000000000101 /* SampleHandler.swift */,
+				F2B000000000000000000008 /* Broadcast Info.plist */,
+				F2B000000000000000000009 /* BroadcastUpload.entitlements */,
+			);
+			path = BroadcastUpload;
+			sourceTree = "<group>";
+		};
 		A1000000000000000000000C /* AttendanceWidget */ = {
 			isa = PBXGroup;
 			children = (
@@ -362,6 +397,7 @@
 			);
 			dependencies = (
 				A1000000000000000000000D /* PBXTargetDependency */,
+				F2B00000000000000000000D /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -370,6 +406,25 @@
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
+		};
+		F2B000000000000000000006 /* BroadcastUpload */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F2B00000000000000000000E /* Build configuration list for PBXNativeTarget "BroadcastUpload" */;
+			buildPhases = (
+				F2B00000000000000000000F /* Sources */,
+				F2B00000000000000000000B /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BroadcastUpload;
+			packageProductDependencies = (
+				F2B000000000000000000302 /* LiveKit */,
+			);
+			productName = BroadcastUpload;
+			productReference = F2B000000000000000000004 /* BroadcastUpload.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		A10000000000000000000006 /* AttendanceWidget */ = {
 			isa = PBXNativeTarget;
@@ -432,6 +487,7 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				A10000000000000000000006 /* AttendanceWidget */,
+				F2B000000000000000000006 /* BroadcastUpload */,
 				C10000000000000000000007 /* AppUITests */,
 			);
 		};
@@ -529,6 +585,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F2B00000000000000000000F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2B000000000000000000001 /* SampleHandler.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1000000000000000000000F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -554,6 +618,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000006 /* AttendanceWidget */;
 			targetProxy = A10000000000000000000005 /* PBXContainerItemProxy */;
+		};
+		F2B00000000000000000000D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F2B000000000000000000006 /* BroadcastUpload */;
+			targetProxy = F2B000000000000000000005 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -833,6 +902,58 @@
 			};
 			name = Release;
 		};
+		F2B000000000000000000010 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = BroadcastUpload/BroadcastUpload.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BroadcastUpload/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = net.sukavinagroup.user.broadcast;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F2B000000000000000000011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = BroadcastUpload/BroadcastUpload.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TZWRHJ9UYN;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BroadcastUpload/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = net.sukavinagroup.user.broadcast;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "Sukavina Broadcast App Store 2026";
+				SKIP_INSTALL = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -872,6 +993,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		F2B00000000000000000000E /* Build configuration list for PBXNativeTarget "BroadcastUpload" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F2B000000000000000000010 /* Debug */,
+				F2B000000000000000000011 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -887,6 +1017,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		F1A000000000000000000301 /* LiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F1A000000000000000000201 /* XCRemoteSwiftPackageReference "client-sdk-swift" */;
+			productName = LiveKit;
+		};
+		F2B000000000000000000302 /* LiveKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = F1A000000000000000000201 /* XCRemoteSwiftPackageReference "client-sdk-swift" */;
 			productName = LiveKit;

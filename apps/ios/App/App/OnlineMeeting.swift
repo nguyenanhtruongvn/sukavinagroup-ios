@@ -556,7 +556,11 @@ final class OnlineMeetingViewController: UIViewController {
         let people = participants
         countLabel.text = "\(people.count) người"
         let local = room.localParticipant
-        let notes = [room.connectionState == .reconnecting ? "Đang kết nối lại…" : nil, mediaWarning].compactMap { $0 }
+        let notes = [
+            room.connectionState == .reconnecting ? "Đang kết nối lại…" : nil,
+            room.localParticipant.isScreenShareEnabled() ? "Bạn đang chia sẻ màn hình cho mọi người" : nil,
+            mediaWarning,
+        ].compactMap { $0 }
         bannerLabel.text = notes.joined(separator: " · ")
         bannerLabel.isHidden = notes.isEmpty
 
@@ -809,7 +813,28 @@ final class OnlineMeetingViewController: UIViewController {
         })
         let people = UIAction(title: "Mọi người", image: UIImage(systemName: "person.2.fill")) { [weak self] _ in self?.showPeople() }
         let devices = UIAction(title: "Thiết bị", image: UIImage(systemName: "gearshape.fill")) { [weak self] _ in self?.showDevices() }
-        return UIMenu(children: [reactions, people, devices])
+        // Built each time the menu opens, so it says "Dừng" while sharing.
+        let screen = UIDeferredMenuElement.uncached { completion in
+            let sharing = BroadcastManager.shared.isBroadcasting
+            completion([UIAction(
+                title: sharing ? "Dừng chia sẻ màn hình" : "Chia sẻ màn hình",
+                image: UIImage(systemName: sharing ? "rectangle.on.rectangle.slash" : "rectangle.on.rectangle"),
+                attributes: sharing ? .destructive : []
+            ) { [weak self] _ in self?.toggleScreenShare() }])
+        }
+        return UIMenu(children: [screen, reactions, people, devices])
+    }
+
+    /// The iPhone's own screen: iOS asks which broadcast to start (the
+    /// "Sukavina chia sẻ màn hình" extension); LiveKit then publishes the
+    /// frames as this meeting's screen share and unpublishes them when it ends.
+    private func toggleScreenShare() {
+        BroadcastManager.shared.shouldPublishTrack = true
+        if BroadcastManager.shared.isBroadcasting {
+            BroadcastManager.shared.requestStop()
+        } else {
+            BroadcastManager.shared.requestActivation()
+        }
     }
 
     private func showDevices() {
