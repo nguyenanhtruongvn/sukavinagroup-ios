@@ -20,6 +20,8 @@ import XCTest
 final class OnlineMeetingTests: XCTestCase {
     private var app: XCUIApplication!
     private var step = 0
+    /// The live test shows the test account's data: no screen labels in the log.
+    private var live = false
 
     /// Never tapped by these tests: the system screen-share picker would
     /// block, organiser actions are not part of the flow, and nothing outside
@@ -148,6 +150,7 @@ final class OnlineMeetingTests: XCTestCase {
         guard env["SUKAVINA_MEETING_LIVE"] == "1" else {
             throw XCTSkip("The live meeting test runs only in the meeting workflow.")
         }
+        live = true
         let version = env["SUKAVINA_MEETING_IOS"].flatMap { $0.isEmpty ? nil : $0 }
             ?? String(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
         let clock = DateFormatter()
@@ -176,14 +179,14 @@ final class OnlineMeetingTests: XCTestCase {
         // A meeting left over from an earlier run (open now) is joined and
         // ended instead of booking another.
         var meetingTitle = title
-        if findOnScreen(app.buttons["Tham gia ngay"].firstMatch, swipes: 3) == nil {
+        if findOnScreen(button(containing: "Tham gia ngay"), swipes: 3) == nil {
             startBound = book(title: title)
         } else {
             print("MEETING: an earlier test meeting is still open; joining it")
             meetingTitle = Self.liveTitlePrefix
         }
 
-        guard let join = findOnScreen(app.buttons["Tham gia ngay"].firstMatch, swipes: 6, timeout: 30) else {
+        guard let join = findOnScreen(button(containing: "Tham gia ngay"), swipes: 6, timeout: 30) else {
             return fail("Tham gia ngay not found after booking")
         }
         tap(join, "Tham gia ngay")
@@ -234,7 +237,7 @@ final class OnlineMeetingTests: XCTestCase {
 
     private func prejoinToggles() {
         for name in ["Micro", "Camera"] {
-            let button = app.buttons[name].firstMatch
+            let button = app.buttons["\(name) trước khi vào họp"].firstMatch
             tap(button, "\(name) (pre-join) off")
             expectValue(button, "đang tắt", name)
             tap(button, "\(name) (pre-join) on")
@@ -297,11 +300,11 @@ final class OnlineMeetingTests: XCTestCase {
         check("chat closed")
         if closeBySwipe {
             openChat()
-            app.navigationBars["Trò chuyện"].swipeDown(velocity: .fast)
-            pause(1.5)
-            if app.navigationBars["Trò chuyện"].exists {
-                // At full height the first swipe only lowers the sheet.
-                app.navigationBars["Trò chuyện"].swipeDown(velocity: .fast)
+            // Drag the sheet down by its grabber, above the title bar.
+            for _ in 0..<2 where app.navigationBars["Trò chuyện"].exists {
+                let bar = app.navigationBars["Trò chuyện"]
+                let grabber = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: -8))
+                grabber.press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99)))
                 pause(1.5)
             }
             expectGone(app.navigationBars["Trò chuyện"], "chat closed by swipe")
@@ -455,7 +458,7 @@ final class OnlineMeetingTests: XCTestCase {
     /// Books the online room now; returns the latest possible start (the
     /// meeting can be ended only once it has started).
     private func book(title: String) -> Date? {
-        guard let book = findOnScreen(app.buttons["Đặt lịch họp"].firstMatch, swipes: 6) else {
+        guard let book = findOnScreen(button(containing: "Đặt lịch họp"), swipes: 6, timeout: 15) else {
             fail("Đặt lịch họp not found (no online room?)")
             return nil
         }
@@ -470,7 +473,7 @@ final class OnlineMeetingTests: XCTestCase {
         field.tap()
         field.typeText(title)
         if staticText(containing: "Giờ bắt đầu đã qua").exists { fail("the default start time is already past") }
-        let confirm = app.buttons.matching(NSPredicate(format: "label == %@", "Xác nhận đặt phòng")).firstMatch
+        let confirm = button(containing: "Xác nhận đặt phòng")
         expect(confirm, "Xác nhận đặt phòng")
         // The keyboard may cover the button.
         if !confirm.isHittable { app.swipeDown() }
@@ -491,7 +494,7 @@ final class OnlineMeetingTests: XCTestCase {
     /// "Lịch của tôi" → the meeting → "Kết thúc cuộc họp" → "Kết thúc".
     private func endMeeting(titled title: String) -> Bool {
         openTab("Phòng họp")
-        guard let mine = findOnScreen(app.buttons["Lịch của tôi"].firstMatch, swipes: 0, timeout: 10) else {
+        guard let mine = findOnScreen(button(containing: "Lịch của tôi"), swipes: 0, timeout: 10) else {
             print("MEETING: Lịch của tôi not found")
             return false
         }
@@ -503,7 +506,7 @@ final class OnlineMeetingTests: XCTestCase {
             return false
         }
         tap(card, "the test meeting")
-        guard let end = findOnScreen(app.buttons.matching(NSPredicate(format: "label == %@", "Kết thúc cuộc họp")).firstMatch, swipes: 4, timeout: 20) else {
+        guard let end = findOnScreen(button(containing: "Kết thúc cuộc họp"), swipes: 4, timeout: 20) else {
             print("MEETING: Kết thúc cuộc họp not found")
             return false
         }
@@ -578,19 +581,31 @@ final class OnlineMeetingTests: XCTestCase {
         return app.buttons[label].firstMatch
     }
 
+    /// SwiftUI joins an icon's name and the text into one button label.
+    private func button(containing text: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
     private func staticText(containing text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
-    /// The element once it is on screen, scrolling up to `swipes` times.
+    /// The element once it is on screen: scrolls down up to `swipes` times,
+    /// then back up as far.
     private func findOnScreen(_ element: XCUIElement, swipes: Int, timeout: TimeInterval = 5) -> XCUIElement? {
-        if element.waitForExistence(timeout: timeout), element.isHittable { return element }
+        _ = element.waitForExistence(timeout: timeout)
+        if element.exists && element.isHittable { return element }
         for _ in 0..<swipes {
             app.swipeUp(velocity: .slow)
             pause(1)
             if element.exists && element.isHittable { return element }
         }
-        return element.exists ? element : nil
+        for _ in 0..<(swipes * 2) {
+            app.swipeDown(velocity: .slow)
+            pause(1)
+            if element.exists && element.isHittable { return element }
+        }
+        return nil
     }
 
     private func tap(_ element: XCUIElement, _ name: String) {
@@ -643,6 +658,13 @@ final class OnlineMeetingTests: XCTestCase {
 
     private func fail(_ reason: String) {
         print("MEETING: FAILED at step \(step): \(reason)")
+        // What is on screen (simulated tests only: made-up data), short
+        // labels without digits.
+        guard !live else { check("failure"); return XCTFail(reason) }
+        let labels = (app.buttons.allElementsBoundByIndex.prefix(40) + app.staticTexts.allElementsBoundByIndex.prefix(40))
+            .map(\.label)
+            .filter { !$0.isEmpty && $0.count <= 40 && $0.rangeOfCharacter(from: .decimalDigits) == nil }
+        print("MEETING: on screen: \(Array(Set(labels)).sorted().joined(separator: " | "))")
         check("failure")
         XCTFail(reason)
     }

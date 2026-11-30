@@ -647,6 +647,9 @@ private final class MeetingPrejoinView: UIView {
         cameraButton.setSize(62)
         micButton.addAction(UIAction { [weak self] _ in self?.toggleMic() }, for: .touchUpInside)
         cameraButton.addAction(UIAction { [weak self] _ in self?.toggleCamera() }, for: .touchUpInside)
+        // Distinct from the meeting's own Micro and Camera buttons.
+        micButton.accessibilityIdentifier = "Micro trước khi vào họp"
+        cameraButton.accessibilityIdentifier = "Camera trước khi vào họp"
         [micCaption, cameraCaption].forEach {
             $0.font = .systemFont(ofSize: 13, weight: .semibold)
             $0.textColor = .white
@@ -931,6 +934,9 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             screen.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             screen.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        // VoiceOver (and UI tests) must not reach the meeting's controls
+        // underneath until "Vào họp".
+        screen.accessibilityViewIsModal = true
         prejoin = screen
         screen.startPreview()
         #if DEBUG
@@ -1680,7 +1686,12 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         bubble.alpha = 0
         bubble.transform = CGAffineTransform(translationX: 0, y: 16)
         UIView.animate(withDuration: 0.25) { bubble.alpha = 1; bubble.transform = .identity }
-        UIView.animate(withDuration: 0.5, delay: 2.6, options: []) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
+        // A timer, not a delayed animation: a 3-second animation keeps the
+        // screen "busy" for accessibility and UI tests the whole time.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak bubble] in
+            guard let bubble, bubble.superview != nil else { return }
+            UIView.animate(withDuration: 0.5) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
+        }
     }
 
     // MARK: "Thêm" menu and devices
