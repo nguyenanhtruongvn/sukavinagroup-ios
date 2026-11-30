@@ -16,7 +16,7 @@ final class CrashWalkTests: XCTestCase {
         "Đổi mật khẩu", "Đăng xuất", "Yêu cầu xóa tài khoản", "Xóa vĩnh viễn", "Xóa tất cả", "Xóa",
         "Món nước", "Món chay", "Món thường", "Tăng ca", "Đặt món", "Quét mã nhận món", "Hoàn tất", "Tiếp tục đặt",
         // Joining an online meeting connects and turns on camera and micro.
-        "Tham gia họp trực tuyến", "Tham gia ngay", "Rời họp",
+        "Tham gia họp trực tuyến", "Tham gia ngay", "Rời họp", "Giơ tay", "Hạ tay", "Tắt mic tất cả", "Tắt mic", "Mời ra",
     ]
 
     override func setUpWithError() throws {
