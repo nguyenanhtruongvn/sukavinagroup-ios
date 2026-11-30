@@ -35,19 +35,22 @@ struct MeetingMinutes: Decodable, Equatable {
     let startedAt: String?
     let durationSec: Int?
     let audioUrl: String?
+    /// The summary as a Word file (signed https link, valid a few hours).
+    let documentUrl: String?
 
     init(status: MeetingMinutesStatus, summary: String? = nil, transcript: [Line] = [],
-         startedAt: String? = nil, durationSec: Int? = nil, audioUrl: String? = nil) {
+         startedAt: String? = nil, durationSec: Int? = nil, audioUrl: String? = nil, documentUrl: String? = nil) {
         self.status = status
         self.summary = summary
         self.transcript = transcript
         self.startedAt = startedAt
         self.durationSec = durationSec
         self.audioUrl = audioUrl
+        self.documentUrl = documentUrl
     }
 
     private enum CodingKeys: String, CodingKey {
-        case status, summary, transcript, startedAt, durationSec, audioUrl
+        case status, summary, transcript, startedAt, durationSec, audioUrl, documentUrl
     }
 
     init(from decoder: Decoder) throws {
@@ -64,12 +67,19 @@ struct MeetingMinutes: Decodable, Equatable {
             durationSec = nil
         }
         audioUrl = try? values.decodeIfPresent(String.self, forKey: .audioUrl)
+        documentUrl = try? values.decodeIfPresent(String.self, forKey: .documentUrl)
     }
 
     /// The recording to play: an absolute https address only.
-    var audioURL: URL? {
-        guard let audioUrl = audioUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let url = URL(string: audioUrl), url.scheme?.lowercased() == "https", url.host != nil else { return nil }
+    var audioURL: URL? { Self.httpsURL(audioUrl) }
+
+    /// The Word file to download: an absolute https address only.
+    var documentURL: URL? { Self.httpsURL(documentUrl) }
+
+    static func httpsURL(_ value: String?) -> URL? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: value), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty else { return nil }
         return url
     }
 
@@ -94,6 +104,23 @@ enum MeetingMinutesStatus: String, Equatable {
 enum MeetingMinutesText {
     static let title = "Biên bản cuộc họp"
     static let transcriptTitle = "Toàn bộ lời thoại"
+    static let downloadTitle = "Tải biên bản (Word)"
+    static let downloadFailed = "Không tải được biên bản."
+    /// Under a ready summary.
+    static let machineNote = "Tóm tắt do máy tự tạo từ lời nói trong cuộc họp, có thể chưa chính xác. Hãy kiểm tra lại trước khi sử dụng."
+    static let fallbackFileName = "Bien-ban-hop.docx"
+
+    /// The downloaded file's name: the server's (Content-Disposition), without
+    /// any folder part, else `fallbackFileName`. A name without an extension
+    /// gets ".docx".
+    static func fileName(suggested: String?) -> String {
+        let raw = suggested?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let last = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        let cleaned = String(last.filter { $0 != ":" && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) })
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        guard !cleaned.isEmpty, cleaned.lowercased() != "unknown" else { return fallbackFileName }
+        return (cleaned as NSString).pathExtension.isEmpty ? cleaned + ".docx" : cleaned
+    }
 
     /// Booking details show the minutes section only for an online room with
     /// a minutes status from the server (older servers send none).
@@ -105,9 +132,9 @@ enum MeetingMinutesText {
     /// What the section says instead of the minutes; nil when they are ready.
     static func message(for status: MeetingMinutesStatus) -> String? {
         switch status {
-        case .recording: return "Đang ghi âm…"
-        case .processing: return "Đang tạo biên bản… (vài phút sau khi họp xong)"
-        case .failed: return "Không tạo được biên bản."
+        case .recording: return "Đang ghi âm cuộc họp. Bản tóm tắt sẽ có sau khi họp xong."
+        case .processing: return "Đang tạo bản tóm tắt… (sau khi họp xong)"
+        case .failed: return "Không tạo được bản tóm tắt."
         case .empty: return "Chưa có biên bản cho cuộc họp này."
         case .ready: return nil
         }

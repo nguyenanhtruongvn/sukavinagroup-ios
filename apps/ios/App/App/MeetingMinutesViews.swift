@@ -33,12 +33,16 @@ final class MeetingMinutesModel: ObservableObject {
     /// The recording's length: from the file once known, else the server's.
     @Published private(set) var duration: Double?
     @Published private(set) var playbackFailed = false
+    @Published private(set) var downloading = false
+    /// "Không tải được biên bản." is shown (reset by the alert).
+    @Published var downloadFailed = false
 
     private var player: AVPlayer?
     private var playerSubscriptions: Set<AnyCancellable> = []
     private var ticker: AnyCancellable?
     private var activatedAudioSession = false
     private var loading = false
+    private var downloadTask: Task<Void, Never>?
 
     var minutes: MeetingMinutes? {
         if case .loaded(let minutes) = phase { return minutes }
@@ -87,8 +91,36 @@ final class MeetingMinutesModel: ObservableObject {
         ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.tick() }
     }
 
-    /// Stops playing and lets the audio of other apps resume.
+    /// Downloads the Word file, then hands it to `present` (on the main
+    /// thread). Ignored while a download runs.
+    func downloadDocument(present: @escaping (URL) -> Void) {
+        guard !downloading, let url = minutes?.documentURL else { return }
+        downloading = true
+        downloadFailed = false
+        downloadTask = Task { [weak self] in
+            do {
+                let file = try await MeetingMinutesDocument.download(url)
+                guard let self, !Task.isCancelled else {
+                    MeetingMinutesDocument.discard(file)
+                    return
+                }
+                self.downloading = false
+                present(file)
+            } catch {
+                guard let self else { return }
+                self.downloading = false
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+                ConnectionDiagnostics.record("Meeting minutes download failed: \(error.localizedDescription)")
+                self.downloadFailed = true
+            }
+        }
+    }
+
+    /// Stops playing and lets the audio of other apps resume; cancels a download.
     func stop() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        downloading = false
         player?.pause()
         player = nil
         playerSubscriptions.removeAll()
@@ -150,6 +182,66 @@ private extension MeetingMinutesStatus {
     }
 }
 
+/// The summary as a Word file: downloaded to a folder of its own in the
+/// temporary directory, shared with the system share sheet (save to Files,
+/// open in Word, send), and deleted when the sheet closes.
+@MainActor
+enum MeetingMinutesDocument {
+    static func download(_ url: URL) async throws -> URL {
+        guard url.scheme?.lowercased() == "https" else { throw URLError(.unsupportedURL) }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 60
+        let (temporary, response) = try await NetworkSessions.api.download(for: request)
+        let files = FileManager.default
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            try? files.removeItem(at: temporary)
+            throw URLError(.badServerResponse)
+        }
+        // Without Content-Disposition, suggestedFilename is only the link's path.
+        let suggested = http.value(forHTTPHeaderField: "Content-Disposition") != nil ? response.suggestedFilename : nil
+        let folder = files.temporaryDirectory.appendingPathComponent("meeting-minutes-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(MeetingMinutesText.fileName(suggested: suggested))
+            try files.moveItem(at: temporary, to: file)
+            return file
+        } catch {
+            try? files.removeItem(at: temporary)
+            try? files.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    static func discard(_ file: URL) {
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
+    /// The share sheet; on iPad a popover from `sourceView`, or centred
+    /// without an arrow when there is none.
+    static func share(_ file: URL, from presenter: UIViewController, sourceView: UIView?) {
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, _, _, _ in discard(file) }
+        if let popover = sheet.popoverPresentationController {
+            if let sourceView {
+                popover.sourceView = sourceView
+                popover.sourceRect = sourceView.bounds
+            } else {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+                popover.permittedArrowDirections = []
+            }
+        }
+        presenter.present(sheet, animated: true)
+    }
+
+    /// The controller to present from: the top of what is on screen.
+    static func presenter(for view: UIView?) -> UIViewController? {
+        var top = view?.window?.rootViewController ?? OnlineMeetingLauncher.topViewController()
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
+        return top
+    }
+}
+
 // MARK: - SwiftUI
 
 /// The minutes card in the SwiftUI booking and notification details.
@@ -170,6 +262,9 @@ struct MeetingMinutesSection: View {
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .task(id: bookingID) { await model.load(session: sessionActions.store, bookingID: bookingID) }
         .onDisappear { model.stop() }
+        .alert(MeetingMinutesText.downloadFailed, isPresented: $model.downloadFailed) {
+            Button("Đã hiểu", role: .cancel) {}
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -193,6 +288,12 @@ struct MeetingMinutesSection: View {
             } else {
                 if let summary = minutes.summaryText {
                     Text(summary).font(.subheadline).textSelection(.enabled)
+                    Label(MeetingMinutesText.machineNote, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if minutes.documentURL != nil {
+                    downloadButton
                 }
                 if minutes.audioURL != nil {
                     player(minutes)
@@ -216,6 +317,33 @@ struct MeetingMinutesSection: View {
                 }
             }
         }
+    }
+
+    private var downloadButton: some View {
+        Button {
+            model.downloadDocument { file in
+                guard let presenter = MeetingMinutesDocument.presenter(for: nil) else {
+                    MeetingMinutesDocument.discard(file)
+                    return
+                }
+                MeetingMinutesDocument.share(file, from: presenter, sourceView: nil)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if model.downloading {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "arrow.down.doc.fill")
+                }
+                Text(MeetingMinutesText.downloadTitle)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(accent)
+        .disabled(model.downloading)
     }
 
     private func player(_ minutes: MeetingMinutes) -> some View {
@@ -273,6 +401,8 @@ final class MeetingMinutesCardView: UIView {
     private let messageLabel = UILabel()
     private let retryButton = UIButton(type: .system)
     private let summaryLabel = UILabel()
+    private let machineNote = UIStackView()
+    private let downloadButton = UIButton(type: .system)
     private let playerBox = UIStackView()
     private let playButton = UIButton(type: .system)
     private let progressLabel = UILabel()
@@ -306,6 +436,16 @@ final class MeetingMinutesCardView: UIView {
     }
 
     func stop() { model.stop() }
+
+    private func downloadDocument() {
+        model.downloadDocument { [weak self] file in
+            guard let self, let presenter = MeetingMinutesDocument.presenter(for: self) else {
+                MeetingMinutesDocument.discard(file)
+                return
+            }
+            MeetingMinutesDocument.share(file, from: presenter, sourceView: self.downloadButton)
+        }
+    }
 
     private func label(_ style: UIFont.TextStyle, weight: UIFont.Weight? = nil, color: UIColor = .label) -> UILabel {
         let label = UILabel()
@@ -359,6 +499,27 @@ final class MeetingMinutesCardView: UIView {
         summaryLabel.adjustsFontForContentSizeCategory = true
         summaryLabel.numberOfLines = 0
 
+        let noteIcon = UIImageView(image: UIImage(systemName: "info.circle", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)))
+        noteIcon.tintColor = .secondaryLabel
+        noteIcon.setContentHuggingPriority(.required, for: .horizontal)
+        let noteLabel = label(.caption1, color: .secondaryLabel)
+        noteLabel.text = MeetingMinutesText.machineNote
+        [noteIcon, noteLabel].forEach(machineNote.addArrangedSubview)
+        machineNote.spacing = 6
+        machineNote.alignment = .firstBaseline
+
+        var download = UIButton.Configuration.filled()
+        download.baseBackgroundColor = accent
+        download.baseForegroundColor = .white
+        download.image = UIImage(systemName: "arrow.down.doc.fill")
+        download.imagePadding = 8
+        download.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        var downloadText = AttributedString(MeetingMinutesText.downloadTitle)
+        downloadText.font = UIFont.preferredFont(forTextStyle: .subheadline).withBoldTrait()
+        download.attributedTitle = downloadText
+        downloadButton.configuration = download
+        downloadButton.addAction(UIAction { [weak self] _ in self?.downloadDocument() }, for: .touchUpInside)
+
         var play = UIButton.Configuration.filled()
         play.baseBackgroundColor = accent
         play.baseForegroundColor = .white
@@ -400,7 +561,7 @@ final class MeetingMinutesCardView: UIView {
         transcriptLabel.adjustsFontForContentSizeCategory = true
         transcriptLabel.numberOfLines = 0
 
-        let stack = UIStackView(arrangedSubviews: [title, loadingRow, messageRow, retryButton, summaryLabel, playerBox, transcriptButton, transcriptLabel])
+        let stack = UIStackView(arrangedSubviews: [title, loadingRow, messageRow, retryButton, summaryLabel, machineNote, downloadButton, playerBox, transcriptButton, transcriptLabel])
         stack.axis = .vertical
         stack.spacing = 13
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -441,6 +602,17 @@ final class MeetingMinutesCardView: UIView {
         let summary = minutes?.summaryText
         summaryLabel.text = summary
         summaryLabel.isHidden = summary == nil
+        machineNote.isHidden = summary == nil
+
+        downloadButton.isHidden = minutes?.documentURL == nil
+        downloadButton.isEnabled = !model.downloading
+        downloadButton.configuration?.showsActivityIndicator = model.downloading
+        if model.downloadFailed {
+            model.downloadFailed = false
+            let alert = UIAlertController(title: MeetingMinutesText.downloadFailed, message: nil, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Đã hiểu", style: .cancel))
+            MeetingMinutesDocument.presenter(for: self)?.present(alert, animated: true)
+        }
 
         let hasAudio = minutes?.audioURL != nil
         playerBox.isHidden = !hasAudio
