@@ -687,6 +687,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         self.window = window
         appDelegate.window = window
+        #if DEBUG
+        // UI crash walk: open the online meeting screen in preview mode.
+        if ProcessInfo.processInfo.arguments.contains("-UITestOnlineMeetingPreview") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { OnlineMeetingLauncher.presentPreviewForUITests() }
+        }
+        #endif
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

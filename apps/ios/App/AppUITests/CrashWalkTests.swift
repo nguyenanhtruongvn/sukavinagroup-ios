@@ -46,6 +46,37 @@ final class CrashWalkTests: XCTestCase {
         rotationAndBackground()
     }
 
+    /// "Họp trực tuyến" meeting screen in its debug-only preview (no
+    /// connection, no camera or micro, no sign-in): opens chat, the "Thêm"
+    /// menu, people, devices and reactions, then closes them.
+    func testOnlineMeetingScreenPreview() throws {
+        app.launchArguments += ["-UITestOnlineMeetingPreview"]
+        app.launch()
+        pause(5)
+        check("Họp trực tuyến: preview")
+        if tapIfPresent("Chat") {
+            check("Họp trực tuyến: chat")
+            close()
+            check("Họp trực tuyến: chat closed")
+        }
+        if tapIfPresent("Thêm") {
+            check("Họp trực tuyến: Thêm")
+            if tapIfPresent("Mọi người") {
+                check("Họp trực tuyến: Mọi người")
+                close()
+            }
+        }
+        if tapIfPresent("Thêm"), tapIfPresent("Thiết bị") {
+            check("Họp trực tuyến: Thiết bị")
+            close()
+        }
+        if tapIfPresent("Thêm"), tapIfPresent("Cảm xúc") {
+            check("Họp trực tuyến: Cảm xúc")
+            if tapIfPresent("👍") { check("Họp trực tuyến: 👍") }
+        }
+        check("Họp trực tuyến: done")
+    }
+
     // MARK: - Screens
 
     private func home() {

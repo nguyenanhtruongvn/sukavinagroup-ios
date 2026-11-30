@@ -55,6 +55,20 @@ enum OnlineMeetingLauncher {
         }
     }
 
+    #if DEBUG
+    /// UI crash walk only (launch argument -UITestOnlineMeetingPreview): the
+    /// meeting screen without a meeting. Not in Release builds.
+    static func presentPreviewForUITests() {
+        let join = OnlineMeetingJoin(
+            url: "", token: "", roomName: nil, bookingId: nil,
+            title: "Xem trước họp trực tuyến", startsAt: nil, endsAt: nil, isOrganizer: true
+        )
+        let controller = OnlineMeetingViewController(join: join, fallbackTitle: "Xem trước", preview: true)
+        controller.modalPresentationStyle = .fullScreen
+        topViewController()?.present(controller, animated: false)
+    }
+    #endif
+
     static func topViewController() -> UIViewController? {
         let window = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -294,9 +308,14 @@ final class OnlineMeetingViewController: UIViewController {
     private let leaveButton = UIButton(type: .system)
     private let controls = UIStackView()
 
-    init(join: OnlineMeetingJoin, fallbackTitle: String) {
+    /// Debug-only preview for the UI crash walk: the screen and its sheets
+    /// without connecting, so no camera, micro or meeting is involved.
+    private let isPreview: Bool
+
+    init(join: OnlineMeetingJoin, fallbackTitle: String, preview: Bool = false) {
         self.join = join
         self.fallbackTitle = fallbackTitle
+        self.isPreview = preview
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
@@ -326,7 +345,12 @@ final class OnlineMeetingViewController: UIViewController {
         room.add(delegate: events)
         idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
-        connect()
+        if isPreview {
+            showStatus(nil, loading: false)
+            refresh()
+        } else {
+            connect()
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -552,7 +576,7 @@ final class OnlineMeetingViewController: UIViewController {
     }
 
     private func refresh() {
-        guard room.connectionState == .connected || room.connectionState == .reconnecting else { return }
+        guard isPreview || room.connectionState == .connected || room.connectionState == .reconnecting else { return }
         let people = participants
         countLabel.text = "\(people.count) người"
         let local = room.localParticipant
