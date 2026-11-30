@@ -964,7 +964,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             $0.layer.shadowOffset = .zero
         }
 
-        banner.label.textColor = MeetingStyle.note
+        banner.label.textColor = .white
         banner.label.textAlignment = .center
         banner.isHidden = true
 
