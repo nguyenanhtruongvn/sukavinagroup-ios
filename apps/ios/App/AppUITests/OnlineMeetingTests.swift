@@ -349,6 +349,11 @@ final class OnlineMeetingTests: XCTestCase {
         for emoji in emojis {
             openMore()
             tap(menuItem("Cảm xúc"), "Cảm xúc")
+            if !live {
+                let items = (app.buttons.allElementsBoundByIndex.prefix(30) + app.menuItems.allElementsBoundByIndex.prefix(30))
+                    .map { "\($0.elementType.rawValue):\($0.label)" }
+                print("MEETING: reaction menu: \(items.joined(separator: " | "))")
+            }
             tap(menuItem(emoji), "reaction")
             expect(staticText(containing: emoji), "reaction bubble", timeout: 4)
             check("reaction \(emojis.firstIndex(of: emoji)! + 1)")

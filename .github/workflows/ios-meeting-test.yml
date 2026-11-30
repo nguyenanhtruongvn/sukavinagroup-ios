@@ -89,18 +89,23 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
+          import json, os, re
           push = os.environ['EVENT'] == 'push'
           message = os.environ.get('MESSAGE', '')
+          # On a push, "[ios 27 18]" in the commit message picks versions.
+          picked = re.search(r'\[ios ([0-9 ]+)\]', message) if push else None
+          only = picked.group(1).split() if picked else None
+          def want(version, flag):
+              return (version in only) if only is not None else (push or flag)
           chosen = {
-              '27': push or ${{ inputs.ios27 && 'True' || 'False' }},
-              '26': push or ${{ inputs.ios26 && 'True' || 'False' }},
-              '18': push or ${{ inputs.ios18 && 'True' || 'False' }},
-              '17': push or ${{ inputs.ios17 && 'True' || 'False' }},
+              '27': want('27', ${{ inputs.ios27 && 'True' || 'False' }}),
+              '26': want('26', ${{ inputs.ios26 && 'True' || 'False' }}),
+              '18': want('18', ${{ inputs.ios18 && 'True' || 'False' }}),
+              '17': want('17', ${{ inputs.ios17 && 'True' || 'False' }}),
           }
           simulated = (push and '[no simulated]' not in message) or ${{ inputs.simulated && 'True' || 'False' }}
           live = (push and '[no live]' not in message) or ${{ inputs.live && 'True' || 'False' }}
-          ios16 = simulated and (push or ${{ inputs.ios16 && 'True' || 'False' }})
+          ios16 = simulated and want('16', ${{ inputs.ios16 && 'True' || 'False' }})
           print('simulated=' + ('true' if simulated else 'false'))
           print('live=' + ('true' if live else 'false'))
           print('ios16=' + ('true' if ios16 else 'false'))
