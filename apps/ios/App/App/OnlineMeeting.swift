@@ -595,3 +595,68 @@ extension SessionStore {
         )
     }
 }
+
+/// The online room card's "Tham gia ngay": your meeting that is open now.
+enum OnlineMeetingCard {
+    static func joinable(_ bookings: [MeetingBooking], now: Date) -> MeetingBooking? {
+        bookings.first { booking in
+            guard booking.isMine == true, booking.canJoin != false, !booking.id.isEmpty, booking.status == "confirmed",
+                  let start = booking.startDate, let end = booking.endDate else { return false }
+            return now >= start.addingTimeInterval(-OnlineMeetingRules.joinEarly) && now < end
+        }
+    }
+
+    static func status(_ booking: MeetingBooking, now: Date) -> String {
+        let live = (booking.startDate ?? now) <= now
+        return "\(live ? "Đang diễn ra" : "Sắp bắt đầu") · \(MeetingPresentation.range(booking))"
+    }
+}
+
+/// iOS 18+ card row: "Đang diễn ra 09:00–10:00   [Tham gia ngay]".
+struct OnlineQuickJoinRow: View {
+    @Environment(\.sessionActions) private var sessionActions
+    let booking: MeetingBooking
+    let now: Date
+    @State private var joining = false
+    @State private var errorMessage: String?
+    private let green = Color(red: 0.09, green: 0.66, blue: 0.34)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text((booking.startDate ?? now) <= now ? "Đang diễn ra" : "Sắp bắt đầu")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppTheme.text(green))
+                    Text(MeetingPresentation.range(booking))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    joining = true
+                    Task { @MainActor in
+                        errorMessage = await OnlineMeetingLauncher.join(session: sessionActions.store, bookingID: booking.id, title: booking.title)
+                        joining = false
+                    }
+                } label: {
+                    Label(joining ? "Đang vào…" : "Tham gia ngay", systemImage: "video.fill")
+                        .font(.subheadline.weight(.bold))
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .foregroundStyle(.white)
+                        .background(green)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(joining)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .padding(10)
+        .background(green.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}

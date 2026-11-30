@@ -521,7 +521,15 @@ private final class LegacyMeetingRoomsController: UIViewController, UITableViewD
             onSchedule: { [weak self] in self?.openSchedule(room) },
             onBook: { [weak self] in self?.openBooking(room) },
             onMoveUp: path.row > 0 ? { [weak self] in self?.move(room, by: -1) } : nil,
-            onMoveDown: path.row < rooms.count - 1 ? { [weak self] in self?.move(room, by: 1) } : nil
+            onMoveDown: path.row < rooms.count - 1 ? { [weak self] in self?.move(room, by: 1) } : nil,
+            onJoin: { [weak self] booking in
+                guard let self else { return }
+                Task { @MainActor in
+                    if let failure = await OnlineMeetingLauncher.join(session: self.session, bookingID: booking.id, title: booking.title) {
+                        self.present(OnlineMeetingJoinUI.alert(failure), animated: true)
+                    }
+                }
+            }
         )
         return cell
     }
@@ -647,6 +655,10 @@ private final class LegacyRoomCardCell: UITableViewCell {
     private var onMoveUp: (() -> Void)?
     private var onMoveDown: (() -> Void)?
     private var available = true
+    private var isOnline = false
+    /// Your online meeting open now: the button becomes "Tham gia ngay".
+    private var joinable: MeetingBooking?
+    private var onJoin: ((MeetingBooking) -> Void)?
     private var imageTask: Task<Void, Never>?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -767,14 +779,17 @@ private final class LegacyRoomCardCell: UITableViewCell {
 
     func configure(room: MeetingRoom, bookings: [MeetingBooking], day: Date, now: Date,
                    onSchedule: @escaping () -> Void, onBook: @escaping () -> Void,
-                   onMoveUp: (() -> Void)?, onMoveDown: (() -> Void)?) {
+                   onMoveUp: (() -> Void)?, onMoveDown: (() -> Void)?, onJoin: ((MeetingBooking) -> Void)? = nil) {
         self.onSchedule = onSchedule
         self.onBook = onBook
         self.onMoveUp = onMoveUp
         self.onMoveDown = onMoveDown
+        self.onJoin = onJoin
+        isOnline = room.online
+        joinable = room.online && onJoin != nil ? OnlineMeetingCard.joinable(bookings, now: now) : nil
         // "Họp trực tuyến" hosts many meetings at once: never "Đang họp".
         let status = room.online
-            ? (available: true, text: "Họp cùng lúc nhiều cuộc")
+            ? (available: true, text: joinable.map { OnlineMeetingCard.status($0, now: now) } ?? "Họp qua video · nhiều cuộc cùng lúc")
             : LegacyMeetingUI.roomStatus(bookings: bookings, day: day, now: now)
         available = status.available
 
@@ -784,7 +799,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
         accessibilityLabel = "\(room.name), \(available ? "Trống" : "Đang họp"), \(status.text)"
         // One VoiceOver item per card; its actions are the card's controls.
         var actions = [
-            UIAccessibilityCustomAction(name: available ? "Đặt phòng" : "Xem lịch") { [weak self] _ in self?.tappedAction(); return true },
+            UIAccessibilityCustomAction(name: actionTitle) { [weak self] _ in self?.tappedAction(); return true },
         ]
         if available {
             actions.append(UIAccessibilityCustomAction(name: "Xem lịch") { [weak self] _ in self?.onSchedule(); return true })
@@ -794,10 +809,10 @@ private final class LegacyRoomCardCell: UITableViewCell {
         accessibilityCustomActions = actions
 
         var configuration = UIButton.Configuration.filled()
-        configuration.image = UIImage(systemName: available ? "calendar.badge.plus" : "calendar",
+        configuration.image = UIImage(systemName: joinable != nil ? "video.fill" : available ? "calendar.badge.plus" : "calendar",
                                       withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .medium))
         configuration.imagePadding = 7
-        configuration.attributedTitle = AttributedString(available ? "Đặt phòng" : "Xem lịch", attributes: AttributeContainer([
+        configuration.attributedTitle = AttributedString(actionTitle, attributes: AttributeContainer([
             .font: UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.bold),
         ]))
         configuration.cornerStyle = .fixed
@@ -815,12 +830,14 @@ private final class LegacyRoomCardCell: UITableViewCell {
         card.layer.shadowOpacity = dark ? 0.24 : 0.05
         card.layer.shadowRadius = dark ? 14 : 8
         card.layer.shadowOffset = CGSize(width: 0, height: dark ? 6 : 3)
-        let statusColor: UIColor = available ? .systemGreen : .systemRed
+        let statusColor: UIColor = joinable != nil ? .systemGreen : isOnline ? .systemBlue : available ? .systemGreen : .systemRed
         chipDot.backgroundColor = statusColor
         chip.backgroundColor = statusColor.withAlphaComponent(0.12)
         chipLabel.textColor = UIColor(AppTheme.text(Color(statusColor), chipAlpha: 0.12))
         statusLabel.textColor = UIColor(AppTheme.text(Color(statusColor)))
-        actionButton.configuration?.baseBackgroundColor = available
+        actionButton.configuration?.baseBackgroundColor = joinable != nil
+            ? UIColor(red: 0.09, green: 0.66, blue: 0.34, alpha: 1)
+            : available
             ? .systemRed
             : (dark ? UIColor.white.withAlphaComponent(0.12) : UIColor.black.withAlphaComponent(0.07))
         actionButton.configuration?.baseForegroundColor = available ? .white : .label
@@ -844,7 +861,16 @@ private final class LegacyRoomCardCell: UITableViewCell {
         }
     }
 
-    @objc private func tappedAction() { available ? onBook() : onSchedule() }
+    private var actionTitle: String {
+        if joinable != nil { return "Tham gia ngay" }
+        if isOnline { return "Đặt lịch họp" }
+        return available ? "Đặt phòng" : "Xem lịch"
+    }
+
+    @objc private func tappedAction() {
+        if let joinable, let onJoin { return onJoin(joinable) }
+        available ? onBook() : onSchedule()
+    }
     @objc private func tappedInfo() { onSchedule() }
 }
 
