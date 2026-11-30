@@ -24,9 +24,13 @@ enum OnlineMeetingRules {
     /// Same rule as the API: the meeting opens 15 minutes before it starts.
     static let joinEarly: TimeInterval = 15 * 60
 
-    /// nil when "Tham gia" works now, otherwise why not.
-    static func blockReason(start: Date, end: Date, now: Date = Date()) -> String? {
-        if now >= end { return "Cuộc họp đã kết thúc." }
+    /// Online meetings have no fixed end: open until ended, at most this long.
+    static let maxDuration: TimeInterval = 12 * 60 * 60
+
+    /// nil when "Tham gia" works now, otherwise why not. The booked end is
+    /// only planned: the meeting runs until ended (`endedAt`), as the API.
+    static func blockReason(start: Date, endedAt: String?, now: Date = Date()) -> String? {
+        if endedAt != nil || now >= start.addingTimeInterval(maxDuration) { return "Cuộc họp đã kết thúc." }
         let opens = start.addingTimeInterval(-joinEarly)
         if now < opens { return "Phòng họp trực tuyến mở lúc \(MeetingPresentation.clock.string(from: opens))." }
         return nil
@@ -67,14 +71,14 @@ struct JoinOnlineMeetingButton: View {
     let bookingID: String
     let title: String
     let startDate: Date
-    let endDate: Date
+    let endedAt: String?
     @State private var joining = false
     @State private var errorMessage: String?
 
     var body: some View {
         TimelineView(.periodic(from: Date(), by: 30)) { context in
-            let reason = OnlineMeetingRules.blockReason(start: startDate, end: endDate, now: context.date)
-            if context.date < endDate {
+            let reason = OnlineMeetingRules.blockReason(start: startDate, endedAt: endedAt, now: context.date)
+            if endedAt == nil && context.date < startDate.addingTimeInterval(OnlineMeetingRules.maxDuration) {
                 VStack(spacing: 6) {
                     Button {
                         if let reason {
@@ -110,7 +114,7 @@ struct JoinOnlineMeetingButton: View {
 /// The same button for the iOS 16/17 UIKit meeting detail.
 @MainActor
 enum OnlineMeetingJoinUI {
-    static func button(session: SessionStore, bookingID: String, title: String, start: Date, end: Date, from controller: UIViewController) -> UIButton {
+    static func button(session: SessionStore, bookingID: String, title: String, start: Date, endedAt: String?, from controller: UIViewController) -> UIButton {
         var configuration = UIButton.Configuration.filled()
         configuration.baseBackgroundColor = UIColor(red: 0.09, green: 0.66, blue: 0.34, alpha: 1)
         configuration.image = UIImage(systemName: "video.fill")
@@ -121,7 +125,7 @@ enum OnlineMeetingJoinUI {
         configuration.attributedTitle = text
         let button = UIButton(configuration: configuration)
         button.addAction(UIAction { [weak controller, weak button] _ in
-            if let reason = OnlineMeetingRules.blockReason(start: start, end: end) {
+            if let reason = OnlineMeetingRules.blockReason(start: start, endedAt: endedAt) {
                 controller?.present(alert(reason), animated: true)
                 return
             }
@@ -291,7 +295,7 @@ final class OnlineMeetingViewController: UIViewController {
         subtitleLabel.font = .preferredFont(forTextStyle: .caption1)
         subtitleLabel.textColor = UIColor(white: 0.72, alpha: 1)
         if let ends = join.endsAt.flatMap(Self.parseDate) {
-            subtitleLabel.text = "Kết thúc lúc \(MeetingPresentation.clock.string(from: ends))"
+            subtitleLabel.text = "Dự kiến kết thúc \(MeetingPresentation.clock.string(from: ends))"
         }
         [eyebrow, titleLabel, subtitleLabel].forEach(header.addArrangedSubview)
         countLabel.font = .systemFont(ofSize: 13, weight: .bold)
@@ -601,8 +605,9 @@ enum OnlineMeetingCard {
     static func joinable(_ bookings: [MeetingBooking], now: Date) -> MeetingBooking? {
         bookings.first { booking in
             guard booking.isMine == true, booking.canJoin != false, !booking.id.isEmpty, booking.status == "confirmed",
-                  let start = booking.startDate, let end = booking.endDate else { return false }
-            return now >= start.addingTimeInterval(-OnlineMeetingRules.joinEarly) && now < end
+                  booking.endedAt == nil, let start = booking.startDate else { return false }
+            return now >= start.addingTimeInterval(-OnlineMeetingRules.joinEarly)
+                && now < start.addingTimeInterval(OnlineMeetingRules.maxDuration)
         }
     }
 

@@ -103,9 +103,11 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
 
     /// Organiser or invited: may join the online meeting (nil on older servers).
     let canJoin: Bool?
+    /// Online meetings: when it really ended (they have no fixed end).
+    let endedAt: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, roomId, startsAt, endsAt, title, attendeeCount, status, isMine, isOwner, organizerName, canJoin
+        case id, roomId, startsAt, endsAt, title, attendeeCount, status, isMine, isOwner, organizerName, canJoin, endedAt
     }
 
     init(
@@ -119,7 +121,8 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
         isMine: Bool?,
         isOwner: Bool?,
         organizerName: String?,
-        canJoin: Bool? = nil
+        canJoin: Bool? = nil,
+        endedAt: String? = nil
     ) {
         self.id = id
         self.roomId = roomId
@@ -132,6 +135,7 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
         self.isOwner = isOwner
         self.organizerName = organizerName
         self.canJoin = canJoin
+        self.endedAt = endedAt
         startDate = VietnamTime.date(fromISO8601: startsAt)
         endDate = VietnamTime.date(fromISO8601: endsAt)
     }
@@ -150,7 +154,8 @@ struct MeetingBooking: Codable, Identifiable, Equatable {
             isMine: try values.decodeIfPresent(Bool.self, forKey: .isMine),
             isOwner: try values.decodeIfPresent(Bool.self, forKey: .isOwner),
             organizerName: try values.decodeIfPresent(String.self, forKey: .organizerName),
-            canJoin: try values.decodeIfPresent(Bool.self, forKey: .canJoin)
+            canJoin: try values.decodeIfPresent(Bool.self, forKey: .canJoin),
+            endedAt: try values.decodeIfPresent(String.self, forKey: .endedAt)
         )
     }
 }
@@ -188,6 +193,8 @@ struct MeetingBookingDetails: Codable, Identifiable {
     let employee: MeetingBookingPerson
     let participants: [MeetingBookingParticipant]
     let isLimitedViewer: Bool?
+    /// Online meetings: when it really ended (they have no fixed end).
+    let endedAt: String?
 
     /// Same names as on `MeetingBooking`; details are fetched one at a time.
     var startDate: Date? { VietnamTime.date(fromISO8601: startsAt) }
