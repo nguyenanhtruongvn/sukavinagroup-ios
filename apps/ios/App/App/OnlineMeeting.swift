@@ -204,10 +204,13 @@ enum MeetingInviteUI {
 
     /// The system share sheet with "Mời bạn vào cuộc họp trực tuyến: <link>".
     /// `source`: the tapped view, for the iPad popover (centred without one).
-    static func share(url: String, from presenter: UIViewController, source: UIView? = nil) {
+    /// `dark`: inside the meeting (otherwise the app's appearance).
+    static func share(url: String, from presenter: UIViewController, source: UIView? = nil, dark: Bool = false) {
         let activity = UIActivityViewController(
             activityItems: [MeetingInviteRules.shareText(url: url)], applicationActivities: nil
         )
+        // A light share sheet over the dark meeting looked out of place.
+        if dark { activity.overrideUserInterfaceStyle = .dark }
         if let popover = activity.popoverPresentationController {
             if let source, source.window != nil {
                 popover.sourceView = source
@@ -1446,7 +1449,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
 
     private func shareLink(source: UIView?) {
         guard let shareURL else { return }
-        MeetingInviteUI.share(url: shareURL, from: topPresenter, source: source)
+        MeetingInviteUI.share(url: shareURL, from: topPresenter, source: source, dark: true)
     }
 
     override func viewDidLayoutSubviews() {
