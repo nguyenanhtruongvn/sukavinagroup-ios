@@ -300,6 +300,48 @@ jobs:
           bash .github/scripts/ios-meeting-sim.sh crashes "$BEFORE" || STATUS=1
           exit $STATUS
 
+      # The simulated meeting only (made-up names, no account data, no
+      # server): its step screenshots, to review the design. Never the live
+      # test's, which show the test account.
+      - name: Export the simulated meeting screenshots
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          OUT="$RUNNER_TEMP/shots"
+          mkdir -p "$OUT/raw"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/meeting.xcresult" --output-path "$OUT/raw" > /dev/null 2>&1
+          python3 - "$OUT" "${{ matrix.ios }}" <<'PY'
+          import json, os, re, shutil, sys
+          out, ios = sys.argv[1], sys.argv[2]
+          raw = os.path.join(out, 'raw')
+          try:
+              manifest = json.load(open(os.path.join(raw, 'manifest.json')))
+          except Exception:
+              manifest = []
+          count = 0
+          for test in manifest:
+              name = test.get('testIdentifier', 'test').split('/')[-1].replace('()', '')
+              for item in test.get('attachments', []):
+                  source = os.path.join(raw, item.get('exportedFileName', ''))
+                  if not os.path.isfile(source):
+                      continue
+                  label = re.sub(r'[^0-9A-Za-zÀ-ỹ _-]+', '', item.get('suggestedHumanReadableName', 'shot'))[:70].strip()
+                  shutil.copy(source, os.path.join(out, f'ios{ios} {name} {label}.png'))
+                  count += 1
+          shutil.rmtree(raw, ignore_errors=True)
+          print(f'MEETING: {count} simulated screenshots kept')
+          PY
+
+      - name: Keep the simulated meeting screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meeting-shots-ios${{ matrix.ios }}
+          path: ${{ runner.temp }}/shots/*.png
+          retention-days: 3
+          if-no-files-found: ignore
+
   live:
     name: Live meeting iOS ${{ matrix.ios }}
     needs: [plan, app]
