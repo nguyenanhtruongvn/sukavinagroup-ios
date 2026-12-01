@@ -692,6 +692,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if ProcessInfo.processInfo.arguments.contains("-UITestOnlineMeetingPreview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { OnlineMeetingLauncher.presentPreviewForUITests() }
         }
+        // UI tests: the room cards with a made-up online meeting running now.
+        if ProcessInfo.processInfo.arguments.contains("-UITestRoomCardPreview") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { OnlineMeetingLauncher.presentRoomCardPreviewForUITests() }
+        }
         #endif
     }
 
