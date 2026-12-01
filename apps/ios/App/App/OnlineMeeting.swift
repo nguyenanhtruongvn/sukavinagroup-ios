@@ -486,6 +486,7 @@ private final class OnlineMeetingTile: UIView {
         avatar.font = .systemFont(ofSize: compact ? 17 : (fullBleed ? 40 : 30), weight: .bold)
         centerName.font = .systemFont(ofSize: fullBleed ? 20 : 15, weight: .semibold)
         centerName.isHidden = compact || avatar.isHidden
+        nameLabel.isHidden = !centerName.isHidden
         nameLabel.font = .systemFont(ofSize: compact ? 11 : 13, weight: .semibold)
         layer.cornerRadius = fullBleed ? 0 : (compact ? 16 : 20)
     }
@@ -509,6 +510,8 @@ private final class OnlineMeetingTile: UIView {
         backgroundColor = camera == nil ? MeetingStyle.tileTint(for: name) : MeetingStyle.tile
         centerName.text = isLocal ? "Bạn" : name
         centerName.isHidden = camera != nil || compact
+        // The name shows once: under the avatar, or in the pill over the video.
+        nameLabel.isHidden = !centerName.isHidden
         let micOn = person.micOn
         micIcon.image = UIImage(systemName: micOn ? "mic.fill" : "mic.slash.fill")
         micIcon.tintColor = micOn ? .white : MeetingStyle.mutedMic
@@ -1455,15 +1458,18 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             screenContainer.frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height - strip - gap)
             tileScroll.frame = CGRect(x: area.minX, y: area.maxY - strip, width: area.width, height: strip)
             let width = (strip * 0.8).rounded()
+            let used = max(0, CGFloat(ids.count) * (width + gap) - gap)
+            // Few people: the strip is centred under the screen, not left-aligned.
+            let lead = max(0, ((area.width - used) / 2).rounded())
             for (index, id) in ids.enumerated() {
                 guard let tile = tiles[id] else { continue }
                 tile.compact = true
                 tile.fullBleed = false
                 tile.floating = false
                 tile.overlayInsets = .zero
-                tile.frame = CGRect(x: CGFloat(index) * (width + gap), y: 0, width: width, height: strip)
+                tile.frame = CGRect(x: lead + CGFloat(index) * (width + gap), y: 0, width: width, height: strip)
             }
-            tileScroll.contentSize = CGSize(width: max(0, CGFloat(ids.count) * (width + gap) - gap), height: strip)
+            tileScroll.contentSize = CGSize(width: used + lead, height: strip)
             return
         }
         screenContainer.frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: 0)
@@ -2365,7 +2371,12 @@ private final class MeetingPeopleSheet: UITableViewController {
         }
         title = "Người tham gia (\(rows.count))"
         navigationItem.rightBarButtonItem = isOrganizer
-            ? UIBarButtonItem(title: "Tắt mic tất cả", style: .plain, target: self, action: #selector(muteAll))
+            ? {
+                // An icon, so the title "Người tham gia (n)" is never cut.
+                let item = UIBarButtonItem(image: UIImage(systemName: "mic.slash"), style: .plain, target: self, action: #selector(muteAll))
+                item.accessibilityLabel = "Tắt mic tất cả"
+                return item
+            }()
             : nil
         guard isViewLoaded else { return }
         tableView.reloadData()
@@ -2387,17 +2398,21 @@ private final class MeetingPeopleSheet: UITableViewController {
         content.secondaryText = [row.mic ? "Micro đang bật" : "Đã tắt micro", row.quality].compactMap { $0 }.joined(separator: " · ")
         content.secondaryTextProperties.color = row.mic ? MeetingStyle.secondaryText : MeetingStyle.mutedMic
         cell.contentConfiguration = content
-        cell.accessoryType = isOrganizer && !row.isSelf ? .detailButton : .none
+        // The organiser taps a row for "Tắt mic / Mời ra": a quiet "…" says so
+        // (the system ⓘ took the red tint and looked like an error).
+        if isOrganizer && !row.isSelf {
+            let more = UIImageView(image: UIImage(systemName: "ellipsis.circle"))
+            more.tintColor = MeetingStyle.secondaryText
+            cell.accessoryView = more
+        } else {
+            cell.accessoryView = nil
+        }
         cell.selectionStyle = isOrganizer && !row.isSelf ? .default : .none
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        showActions(for: indexPath)
-    }
-
-    override func tableView(_ tableView: UITableView, accessoryButtonTappedForRowWith indexPath: IndexPath) {
         showActions(for: indexPath)
     }
 
