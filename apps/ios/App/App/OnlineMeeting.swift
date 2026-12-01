@@ -88,7 +88,8 @@ enum OnlineMeetingLauncher {
         let join = OnlineMeetingJoin(
             url: "", token: "", roomName: nil, bookingId: nil,
             title: "Xem trước họp trực tuyến", startsAt: nil, endsAt: nil, isOrganizer: true,
-            recording: true, nearby: []
+            // As production: the server sends no recording notice.
+            recording: false, nearby: []
         )
         // Every test starts with micro and camera on before joining.
         UserDefaults.standard.removeObject(forKey: MeetingPrejoinView.micKey)
@@ -253,6 +254,45 @@ private enum MeetingStyle {
     static let sheet = UIColor(red: 0.1, green: 0.1, blue: 0.12, alpha: 1)
     static let sheetCard = UIColor(red: 0.19, green: 0.19, blue: 0.22, alpha: 1)
     static let field = UIColor(red: 0.16, green: 0.16, blue: 0.19, alpha: 1)
+    static let hand = UIColor(red: 1, green: 0.8, blue: 0.18, alpha: 1)
+
+    /// One colour per person (same name, same colour on every device), so
+    /// people are told apart at a glance when their camera is off.
+    static func avatarColor(for name: String) -> UIColor {
+        let palette: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.91, 0.12, 0.16), (0.18, 0.48, 0.96), (0.12, 0.64, 0.44), (0.58, 0.36, 0.94),
+            (0.96, 0.53, 0.12), (0.05, 0.62, 0.72), (0.88, 0.27, 0.55), (0.36, 0.42, 0.95),
+        ]
+        let sum = name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
+        let (r, g, b) = palette[sum % palette.count]
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
+    }
+
+    /// The tile behind someone with the camera off: the card tinted with
+    /// their colour (opaque, so nothing shows through).
+    static func tileTint(for name: String) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        avatarColor(for: name).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return UIColor(red: 0.12 * 0.8 + r * 0.2, green: 0.12 * 0.8 + g * 0.2, blue: 0.15 * 0.8 + b * 0.2, alpha: 1)
+    }
+
+    /// "Hoàng Minh Đức" → "Minh Đức": the given name, for small tiles.
+    static func shortName(_ name: String) -> String {
+        let words = name.split(whereSeparator: \.isWhitespace)
+        return words.count > 2 ? words.suffix(2).joined(separator: " ") : name
+    }
+
+    /// Initials on the person's colour, for lists.
+    static func avatarImage(for name: String, side: CGFloat = 36) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            avatarColor(for: name).setFill()
+            UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).fill()
+            let text = OnlineMeetingViewController.initials(name) as NSString
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: side * 0.38, weight: .bold), .foregroundColor: UIColor.white]
+            let size = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2), withAttributes: attributes)
+        }
+    }
 }
 
 /// A label on a solid dark capsule: notes, names and reactions over video.
@@ -344,8 +384,10 @@ private final class OnlineMeetingTile: UIView {
     private let namePill = UIView()
     private let micIcon = UIImageView()
     private let nameLabel = UILabel()
-    private let handBadge = UILabel()
-    private let qualityDot = UIView()
+    private let handBadge = UIImageView(image: UIImage(systemName: "hand.raised.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)))
+    private let qualityDot = UIImageView(image: UIImage(systemName: "wifi.exclamationmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
+    /// The name under the avatar when the camera is off (large tiles).
+    private let centerName = UILabel()
     private var avatarSize: NSLayoutConstraint?
     private var pillBottom: NSLayoutConstraint?
     private var badgeTop: NSLayoutConstraint?
@@ -357,6 +399,8 @@ private final class OnlineMeetingTile: UIView {
     /// and the name and badges kept clear of the header and the buttons.
     var fullBleed = false { didSet { if fullBleed != oldValue { applySize() } } }
     var overlayInsets = UIEdgeInsets.zero { didSet { applyInsets() } }
+    /// Your own small picture over the other person: framed, so it stands out.
+    var floating = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -383,18 +427,22 @@ private final class OnlineMeetingTile: UIView {
         pill.alignment = .center
         pill.translatesAutoresizingMaskIntoConstraints = false
         namePill.addSubview(pill)
-        handBadge.text = "✋"
-        handBadge.font = .systemFont(ofSize: 15)
-        handBadge.textAlignment = .center
-        handBadge.backgroundColor = .systemYellow
-        handBadge.layer.cornerRadius = 14
+        handBadge.contentMode = .center
+        handBadge.tintColor = .black
+        handBadge.backgroundColor = MeetingStyle.hand
+        handBadge.layer.cornerRadius = 15
         handBadge.layer.masksToBounds = true
         handBadge.isHidden = true
-        qualityDot.layer.cornerRadius = 5
-        qualityDot.layer.borderWidth = 1.5
-        qualityDot.layer.borderColor = UIColor.black.withAlphaComponent(0.4).cgColor
+        qualityDot.contentMode = .center
+        qualityDot.tintColor = .white
+        qualityDot.layer.cornerRadius = 12
+        qualityDot.layer.masksToBounds = true
         qualityDot.isHidden = true
-        [videoView, avatar, namePill, handBadge, qualityDot].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
+        centerName.font = .systemFont(ofSize: 17, weight: .semibold)
+        centerName.textColor = .white
+        centerName.textAlignment = .center
+        centerName.lineBreakMode = .byTruncatingTail
+        [videoView, avatar, centerName, namePill, handBadge, qualityDot].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
         let size = avatar.widthAnchor.constraint(equalToConstant: 84)
         avatarSize = size
         let bottom = namePill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
@@ -417,22 +465,28 @@ private final class OnlineMeetingTile: UIView {
             namePill.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
             badge,
             handBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            handBadge.widthAnchor.constraint(equalToConstant: 28),
-            handBadge.heightAnchor.constraint(equalToConstant: 28),
+            handBadge.widthAnchor.constraint(equalToConstant: 30),
+            handBadge.heightAnchor.constraint(equalToConstant: 30),
             dot,
-            qualityDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            qualityDot.widthAnchor.constraint(equalToConstant: 10),
-            qualityDot.heightAnchor.constraint(equalToConstant: 10),
+            qualityDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            qualityDot.widthAnchor.constraint(equalToConstant: 24),
+            qualityDot.heightAnchor.constraint(equalToConstant: 24),
+            centerName.topAnchor.constraint(equalTo: avatar.bottomAnchor, constant: 14),
+            centerName.centerXAnchor.constraint(equalTo: centerXAnchor),
+            centerName.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
         ])
         applySize()
     }
     required init?(coder: NSCoder) { nil }
 
     private func applySize() {
-        let side: CGFloat = compact ? 44 : 88
+        let side: CGFloat = compact ? 44 : (fullBleed ? 112 : 84)
         avatarSize?.constant = side
         avatar.layer.cornerRadius = side / 2
-        avatar.font = .systemFont(ofSize: compact ? 17 : 32, weight: .bold)
+        avatar.font = .systemFont(ofSize: compact ? 17 : (fullBleed ? 40 : 30), weight: .bold)
+        centerName.font = .systemFont(ofSize: fullBleed ? 20 : 15, weight: .semibold)
+        centerName.isHidden = compact || avatar.isHidden
+        nameLabel.isHidden = !centerName.isHidden
         nameLabel.font = .systemFont(ofSize: compact ? 11 : 13, weight: .semibold)
         layer.cornerRadius = fullBleed ? 0 : (compact ? 16 : 20)
     }
@@ -440,7 +494,7 @@ private final class OnlineMeetingTile: UIView {
     private func applyInsets() {
         pillBottom?.constant = -(overlayInsets.bottom + (compact ? 6 : 10))
         badgeTop?.constant = overlayInsets.top + 8
-        dotTop?.constant = overlayInsets.top + 12
+        dotTop?.constant = overlayInsets.top + 10
     }
 
     func update(_ person: MeetingPerson) {
@@ -451,12 +505,33 @@ private final class OnlineMeetingTile: UIView {
         videoView.isHidden = camera == nil
         avatar.isHidden = camera != nil
         avatar.text = OnlineMeetingViewController.initials(name)
+        avatar.backgroundColor = MeetingStyle.avatarColor(for: name)
+        // Camera off: the card in the person's colour, their name under the avatar.
+        backgroundColor = camera == nil ? MeetingStyle.tileTint(for: name) : MeetingStyle.tile
+        centerName.text = isLocal ? "Bạn" : name
+        centerName.isHidden = camera != nil || compact
+        // The name shows once: under the avatar, or in the pill over the video.
+        nameLabel.isHidden = !centerName.isHidden
         let micOn = person.micOn
         micIcon.image = UIImage(systemName: micOn ? "mic.fill" : "mic.slash.fill")
         micIcon.tintColor = micOn ? .white : MeetingStyle.mutedMic
-        nameLabel.text = isLocal ? "Bạn" : name
-        // A border on a full-screen picture would frame the whole phone.
-        layer.borderWidth = person.speaking && !fullBleed ? 3 : 0
+        nameLabel.text = isLocal ? "Bạn" : (compact ? MeetingStyle.shortName(name) : name)
+        // Speaking: green; hand raised: yellow; your corner picture: a light
+        // frame. None on a full-screen picture (it would frame the phone).
+        if fullBleed {
+            layer.borderWidth = 0
+        } else if person.speaking {
+            layer.borderColor = MeetingStyle.speaking.cgColor
+            layer.borderWidth = 3
+        } else if person.handRaised {
+            layer.borderColor = MeetingStyle.hand.cgColor
+            layer.borderWidth = 2.5
+        } else if floating {
+            layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            layer.borderWidth = 1.5
+        } else {
+            layer.borderWidth = 0
+        }
         handBadge.isHidden = !person.handRaised
         // Only a weak or lost connection is worth a dot on the video.
         let quality: UIColor?
@@ -1383,14 +1458,18 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             screenContainer.frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height - strip - gap)
             tileScroll.frame = CGRect(x: area.minX, y: area.maxY - strip, width: area.width, height: strip)
             let width = (strip * 0.8).rounded()
+            let used = max(0, CGFloat(ids.count) * (width + gap) - gap)
+            // Few people: the strip is centred under the screen, not left-aligned.
+            let lead = max(0, ((area.width - used) / 2).rounded())
             for (index, id) in ids.enumerated() {
                 guard let tile = tiles[id] else { continue }
                 tile.compact = true
                 tile.fullBleed = false
+                tile.floating = false
                 tile.overlayInsets = .zero
-                tile.frame = CGRect(x: CGFloat(index) * (width + gap), y: 0, width: width, height: strip)
+                tile.frame = CGRect(x: lead + CGFloat(index) * (width + gap), y: 0, width: width, height: strip)
             }
-            tileScroll.contentSize = CGSize(width: max(0, CGFloat(ids.count) * (width + gap) - gap), height: strip)
+            tileScroll.contentSize = CGSize(width: used + lead, height: strip)
             return
         }
         screenContainer.frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: 0)
@@ -1402,6 +1481,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
                 let corner = ids.count == 2 && id == Self.localID
                 tile.compact = corner
                 tile.fullBleed = !corner
+                tile.floating = corner
                 guard corner else {
                     tile.overlayInsets = clear
                     tile.frame = bounds
@@ -1433,6 +1513,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             let left = area.minX + (area.width - CGFloat(inRow) * width - CGFloat(inRow - 1) * gap) / 2
             tile.compact = columns == 3
             tile.fullBleed = false
+            tile.floating = false
             tile.overlayInsets = .zero
             tile.frame = CGRect(x: left + CGFloat(column) * (width + gap), y: top + CGFloat(row) * (height + gap), width: width, height: height)
         }
@@ -2290,7 +2371,12 @@ private final class MeetingPeopleSheet: UITableViewController {
         }
         title = "Người tham gia (\(rows.count))"
         navigationItem.rightBarButtonItem = isOrganizer
-            ? UIBarButtonItem(title: "Tắt mic tất cả", style: .plain, target: self, action: #selector(muteAll))
+            ? {
+                // An icon, so the title "Người tham gia (n)" is never cut.
+                let item = UIBarButtonItem(image: UIImage(systemName: "mic.slash"), style: .plain, target: self, action: #selector(muteAll))
+                item.accessibilityLabel = "Tắt mic tất cả"
+                return item
+            }()
             : nil
         guard isViewLoaded else { return }
         tableView.reloadData()
@@ -2305,20 +2391,28 @@ private final class MeetingPeopleSheet: UITableViewController {
         cell.backgroundColor = .clear
         let row = rows[indexPath.row]
         var content = cell.defaultContentConfiguration()
-        content.text = (row.hand ? "✋ " : "") + row.name + (row.isSelf ? " (Bạn)" : "")
-        content.secondaryText = [row.mic ? "🎙️ đang bật mic" : "🔇 tắt mic", row.quality].compactMap { $0 }.joined(separator: " · ")
+        content.image = MeetingStyle.avatarImage(for: row.name)
+        content.imageProperties.cornerRadius = 18
+        content.text = row.name + (row.isSelf ? " (Bạn)" : "") + (row.hand ? "  ✋" : "")
+        content.textProperties.font = .systemFont(ofSize: 16, weight: .semibold)
+        content.secondaryText = [row.mic ? "Micro đang bật" : "Đã tắt micro", row.quality].compactMap { $0 }.joined(separator: " · ")
+        content.secondaryTextProperties.color = row.mic ? MeetingStyle.secondaryText : MeetingStyle.mutedMic
         cell.contentConfiguration = content
-        cell.accessoryType = isOrganizer && !row.isSelf ? .detailButton : .none
+        // The organiser taps a row for "Tắt mic / Mời ra": a quiet "…" says so
+        // (the system ⓘ took the red tint and looked like an error).
+        if isOrganizer && !row.isSelf {
+            let more = UIImageView(image: UIImage(systemName: "ellipsis.circle"))
+            more.tintColor = MeetingStyle.secondaryText
+            cell.accessoryView = more
+        } else {
+            cell.accessoryView = nil
+        }
         cell.selectionStyle = isOrganizer && !row.isSelf ? .default : .none
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        showActions(for: indexPath)
-    }
-
-    override func tableView(_ tableView: UITableView, accessoryButtonTappedForRowWith indexPath: IndexPath) {
         showActions(for: indexPath)
     }
 
@@ -2457,7 +2551,7 @@ private final class MeetingSimulation {
 
     var people: [MeetingPerson] {
         let me = MeetingPerson(
-            id: "local", identity: Self.ownIdentity, name: "Tôi", isLocal: true, micOn: micOn, cameraOn: cameraOn,
+            id: "local", identity: Self.ownIdentity, name: "Trần Minh Tuấn", isLocal: true, micOn: micOn, cameraOn: cameraOn,
             speaking: false, handTime: handTime, quality: .excellent, camera: nil, screen: nil, sharing: false
         )
         return [me] + colleagues.sorted { $0.name < $1.name }.map {
@@ -2491,7 +2585,7 @@ private final class MeetingSimulation {
         return MeetingChat.Message(
             id: "sim-message-\(messageCount)",
             employeeId: mine ? Self.ownIdentity : sender.0,
-            senderName: mine ? "Tôi" : sender.1,
+            senderName: mine ? "Trần Minh Tuấn" : sender.1,
             text: text,
             createdAt: formatter.string(from: Date())
         )
