@@ -72,7 +72,7 @@ enum OnlineMeetingLauncher {
         do {
             let join = try await session.joinOnlineMeeting(bookingID: bookingID)
             guard let presenter = topViewController() else { return "Không mở được màn hình họp." }
-            let controller = OnlineMeetingViewController(join: join, fallbackTitle: title)
+            let controller = OnlineMeetingViewController(join: join, fallbackTitle: title, session: session, bookingID: bookingID)
             controller.modalPresentationStyle = .fullScreen
             presenter.present(controller, animated: true)
             return nil
@@ -192,6 +192,328 @@ enum OnlineMeetingJoinUI {
     }
 }
 
+/// "Mời thêm người" and "Chia sẻ link" for an online meeting, one copy for
+/// the SwiftUI detail (iOS 18+), the UIKit detail (iOS 16/17) and the meeting
+/// screen. Rules and texts: `MeetingInviteRules`.
+@MainActor
+enum MeetingInviteUI {
+    /// The organiser and everyone already invited (employee ids): not offered again.
+    static func excludedIDs(_ details: MeetingBookingDetails) -> Set<String> {
+        Set([details.employee.id] + details.participants.map(\.employee.id))
+    }
+
+    /// The system share sheet with "Mời bạn vào cuộc họp trực tuyến: <link>".
+    /// `source`: the tapped view, for the iPad popover (centred without one).
+    /// `dark`: inside the meeting (otherwise the app's appearance).
+    static func share(url: String, from presenter: UIViewController, source: UIView? = nil, dark: Bool = false) {
+        let activity = UIActivityViewController(
+            activityItems: [MeetingInviteRules.shareText(url: url)], applicationActivities: nil
+        )
+        // A light share sheet over the dark meeting looked out of place.
+        if dark { activity.overrideUserInterfaceStyle = .dark }
+        if let popover = activity.popoverPresentationController {
+            if let source, source.window != nil {
+                popover.sourceView = source
+                popover.sourceRect = source.bounds
+            } else {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+        }
+        presenter.present(activity, animated: true)
+    }
+
+    /// The picker for a real meeting: the booking form's invitee list
+    /// (`GET me/meeting-rooms/invitees`) and `POST …/invite`. After sending,
+    /// "Đã mời n người." and `onInvited` (refresh the details).
+    static func presentPicker(
+        session: SessionStore, bookingID: String, excluded: Set<String>,
+        from presenter: UIViewController, dark: Bool, onInvited: @escaping () -> Void
+    ) {
+        presentPicker(
+            from: presenter, dark: dark, excluded: excluded,
+            load: { [weak session] in
+                guard let session else { return ([], nil) }
+                let error = await session.refreshMeetingInvitees()
+                return (session.meetingInvitees, error)
+            },
+            invite: { [weak session] ids in
+                guard let session else { return .failed("Chưa gửi được lời mời. Vui lòng thử lại.") }
+                return await session.inviteToMeeting(bookingID: bookingID, participantIDs: ids)
+            },
+            onInvited: { _ in onInvited() }
+        )
+    }
+
+    static func presentPicker(
+        from presenter: UIViewController, dark: Bool, excluded: Set<String>,
+        load: @escaping @MainActor () async -> ([MeetingInvitee], String?),
+        invite: @escaping @MainActor ([String]) async -> MeetingInviteOutcome,
+        onInvited: @escaping (Int) -> Void
+    ) {
+        let picker = MeetingInvitePickerController(dark: dark, excluded: excluded, load: load, invite: invite)
+        picker.onInvited = { [weak presenter] count in
+            onInvited(count)
+            presenter?.present(OnlineMeetingJoinUI.alert(MeetingInviteRules.invitedMessage(count: count)), animated: true)
+        }
+        let navigation = UINavigationController(rootViewController: picker)
+        if dark {
+            MeetingStyle.applySheetStyle(navigation)
+        }
+        navigation.modalPresentationStyle = .pageSheet
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+            if dark { sheet.preferredCornerRadius = 24 }
+        }
+        presenter.present(navigation, animated: true)
+    }
+}
+
+/// "Mời thêm người": search the colleagues not in the meeting yet, tick
+/// them, "Gửi lời mời". Dark inside the meeting, system colours in the
+/// meeting details.
+private final class MeetingInvitePickerController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
+    var onInvited: ((Int) -> Void)?
+    private let dark: Bool
+    private let excluded: Set<String>
+    private let load: @MainActor () async -> ([MeetingInvitee], String?)
+    private let invite: @MainActor ([String]) async -> MeetingInviteOutcome
+    private var invitees: [MeetingInvitee] = []
+    private var rows: [MeetingInvitee] = []
+    private var selected = Set<String>()
+    private var loading = true
+    private var loadError: String?
+    private var sending = false
+
+    private let searchBar = UISearchBar()
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let emptyLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let countLabel = UILabel()
+    private let sendButton = UIButton(type: .system)
+    private let footer = UIView()
+
+    init(dark: Bool, excluded: Set<String>,
+         load: @escaping @MainActor () async -> ([MeetingInvitee], String?),
+         invite: @escaping @MainActor ([String]) async -> MeetingInviteOutcome) {
+        self.dark = dark
+        self.excluded = excluded
+        self.load = load
+        self.invite = invite
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private var background: UIColor { dark ? MeetingStyle.sheet : .systemGroupedBackground }
+    private var cardColor: UIColor { dark ? MeetingStyle.sheetCard : .secondarySystemGroupedBackground }
+    private var primaryText: UIColor { dark ? .white : .label }
+    private var secondaryText: UIColor { dark ? MeetingStyle.secondaryText : .secondaryLabel }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Mời thêm người"
+        view.backgroundColor = background
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Đóng", style: .plain, target: self, action: #selector(close))
+
+        searchBar.placeholder = "Tìm tên, mã hoặc phòng ban"
+        searchBar.searchBarStyle = .minimal
+        searchBar.autocapitalizationType = .none
+        searchBar.autocorrectionType = .no
+        searchBar.delegate = self
+        searchBar.searchTextField.textColor = primaryText
+        if dark { searchBar.searchTextField.backgroundColor = MeetingStyle.field }
+
+        table.dataSource = self
+        table.delegate = self
+        table.backgroundColor = background
+        table.separatorColor = dark ? UIColor.white.withAlphaComponent(0.08) : .separator
+        table.keyboardDismissMode = .onDrag
+        table.rowHeight = UITableView.automaticDimension
+        table.estimatedRowHeight = 60
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "invitee")
+
+        emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
+        emptyLabel.adjustsFontForContentSizeCategory = true
+        emptyLabel.textColor = secondaryText
+        emptyLabel.textAlignment = .center
+        emptyLabel.numberOfLines = 0
+        spinner.color = secondaryText
+        spinner.hidesWhenStopped = true
+
+        countLabel.font = .preferredFont(forTextStyle: .footnote)
+        countLabel.adjustsFontForContentSizeCategory = true
+        countLabel.textColor = secondaryText
+        countLabel.numberOfLines = 0
+        countLabel.textAlignment = .center
+        sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
+
+        // Solid footer: the list never shows through behind the button.
+        footer.backgroundColor = background
+        let footerStack = UIStackView(arrangedSubviews: [countLabel, sendButton])
+        footerStack.axis = .vertical
+        footerStack.spacing = 8
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(footerStack)
+        let divider = UIView()
+        divider.backgroundColor = dark ? UIColor.white.withAlphaComponent(0.08) : .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(divider)
+
+        for item in [searchBar, table, footer, emptyLabel, spinner] as [UIView] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(item)
+        }
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            searchBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
+            searchBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 8),
+            searchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
+            table.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
+            table.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            divider.topAnchor.constraint(equalTo: footer.topAnchor),
+            divider.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
+            footerStack.topAnchor.constraint(equalTo: footer.topAnchor, constant: 10),
+            footerStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            footerStack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            footerStack.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
+            emptyLabel.centerYAnchor.constraint(equalTo: table.centerYAnchor),
+            emptyLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 32),
+            emptyLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -32),
+            spinner.centerXAnchor.constraint(equalTo: table.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: table.centerYAnchor),
+        ])
+
+        render()
+        reload()
+    }
+
+    @objc private func close() {
+        guard !sending else { return }
+        dismiss(animated: true)
+    }
+
+    private func reload() {
+        loading = true
+        loadError = nil
+        render()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let (list, error) = await self.load()
+            self.invitees = list
+            self.loadError = list.isEmpty ? error : nil
+            self.loading = false
+            self.filter()
+        }
+    }
+
+    private func filter() {
+        rows = MeetingInviteRules.candidates(invitees, excluding: excluded, query: searchBar.text ?? "")
+        table.reloadData()
+        render()
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { filter() }
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
+
+    private func render() {
+        if loading { spinner.startAnimating() } else { spinner.stopAnimating() }
+        if loading {
+            emptyLabel.text = nil
+        } else if let loadError {
+            emptyLabel.text = loadError
+        } else if rows.isEmpty {
+            emptyLabel.text = (searchBar.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+                ? "Mọi người đều đã có trong cuộc họp."
+                : "Không tìm thấy người phù hợp."
+        } else {
+            emptyLabel.text = nil
+        }
+        emptyLabel.isHidden = emptyLabel.text == nil
+        countLabel.text = selected.isEmpty ? "Chọn người cần mời vào cuộc họp." : "Đã chọn \(selected.count) người"
+
+        var configuration = UIButton.Configuration.filled()
+        configuration.baseBackgroundColor = MeetingStyle.red
+        configuration.baseForegroundColor = .white
+        configuration.cornerStyle = .large
+        configuration.image = sending ? nil : UIImage(systemName: "paperplane.fill")
+        configuration.imagePadding = 8
+        configuration.showsActivityIndicator = sending
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 12, bottom: 13, trailing: 12)
+        var text = AttributedString(sending ? "Đang gửi lời mời…" : "Gửi lời mời")
+        text.font = .preferredFont(forTextStyle: .headline)
+        configuration.attributedTitle = text
+        sendButton.configuration = configuration
+        sendButton.isEnabled = !selected.isEmpty && !sending
+        // A choice or a request in flight is not lost by a stray swipe.
+        isModalInPresentation = sending || !selected.isEmpty
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "invitee", for: indexPath)
+        let person = rows[indexPath.row]
+        let chosen = selected.contains(person.id)
+        var content = cell.defaultContentConfiguration()
+        content.image = MeetingStyle.avatarImage(for: person.fullName)
+        content.imageProperties.cornerRadius = 18
+        content.text = person.fullName
+        content.textProperties.font = .systemFont(ofSize: 16, weight: .semibold)
+        content.textProperties.color = primaryText
+        let meta = [person.employeeCode, person.department].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        content.secondaryText = meta.isEmpty ? nil : meta.joined(separator: " · ")
+        content.secondaryTextProperties.color = secondaryText
+        cell.contentConfiguration = content
+        cell.backgroundColor = chosen ? cardColor : background
+        let mark = UIImageView(image: UIImage(systemName: chosen ? "checkmark.circle.fill" : "circle"))
+        mark.tintColor = chosen ? MeetingStyle.red : secondaryText
+        cell.accessoryView = mark
+        cell.accessibilityTraits = chosen ? [.button, .selected] : .button
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard !sending, rows.indices.contains(indexPath.row) else { return }
+        let id = rows[indexPath.row].id
+        if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+        tableView.reloadRows(at: [indexPath], with: .none)
+        render()
+    }
+
+    private func send() {
+        guard !sending, !selected.isEmpty else { return }
+        searchBar.resignFirstResponder()
+        sending = true
+        render()
+        let ids = invitees.map(\.id).filter { selected.contains($0) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await self.invite(ids)
+            self.sending = false
+            switch outcome {
+            case .invited(let count):
+                let done = self.onInvited
+                self.dismiss(animated: true) { done?(count) }
+            case .failed(let message):
+                self.render()
+                let alert = UIAlertController(title: "Chưa mời được", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Đã hiểu", style: .default))
+                self.present(alert, animated: true)
+            }
+        }
+    }
+}
+
 /// Forwards LiveKit room callbacks (any thread) to the main thread.
 private final class OnlineMeetingRoomEvents: NSObject, RoomDelegate, @unchecked Sendable {
     var onChange: (() -> Void)?
@@ -255,6 +577,23 @@ private enum MeetingStyle {
     static let sheetCard = UIColor(red: 0.19, green: 0.19, blue: 0.22, alpha: 1)
     static let field = UIColor(red: 0.16, green: 0.16, blue: 0.19, alpha: 1)
     static let hand = UIColor(red: 1, green: 0.8, blue: 0.18, alpha: 1)
+
+    /// Meeting sheets: dark like the meeting, the app's red for actions,
+    /// solid, so text never sits on the video behind a glass sheet.
+    @MainActor static func applySheetStyle(_ navigation: UINavigationController) {
+        navigation.overrideUserInterfaceStyle = .dark
+        navigation.view.tintColor = red
+        navigation.view.backgroundColor = sheet
+        navigation.viewControllers.first?.view.backgroundColor = sheet
+        let bar = UINavigationBarAppearance()
+        bar.configureWithOpaqueBackground()
+        bar.backgroundColor = sheet
+        bar.shadowColor = UIColor.white.withAlphaComponent(0.08)
+        bar.titleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 17, weight: .bold)]
+        navigation.navigationBar.standardAppearance = bar
+        navigation.navigationBar.scrollEdgeAppearance = bar
+        navigation.navigationBar.compactAppearance = bar
+    }
 
     /// One colour per person (same name, same colour on every device), so
     /// people are told apart at a glance when their camera is off.
@@ -939,10 +1278,22 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     private let simulatedScreen = UILabel()
     #endif
 
-    init(join: OnlineMeetingJoin, fallbackTitle: String, preview: Bool = false) {
+    /// "Mời thêm người" and "Chia sẻ link" for everyone in the meeting: the
+    /// booking's details say who may invite and give the link.
+    private weak var session: SessionStore?
+    private let bookingID: String?
+    private var canInvite = false
+    private var shareURL: String?
+    /// The organiser and the invited (employee ids): not offered again.
+    private var inMeetingIDs = Set<String>()
+
+    init(join: OnlineMeetingJoin, fallbackTitle: String, preview: Bool = false, session: SessionStore? = nil, bookingID: String? = nil) {
         self.join = join
         self.fallbackTitle = fallbackTitle
         self.isPreview = preview
+        self.session = session
+        let id = join.bookingId?.isEmpty == false ? join.bookingId : bookingID
+        self.bookingID = id
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
@@ -1038,6 +1389,69 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         } else {
             connect()
         }
+        loadInviteInfo(force: false)
+    }
+
+    // MARK: "Mời thêm người" and "Chia sẻ link"
+
+    /// Who may invite and the link, from the booking's details (cached for a
+    /// short while). Missing on older servers: both stay hidden.
+    private func loadInviteInfo(force: Bool) {
+        #if DEBUG
+        if isPreview {
+            // Made-up: the simulated meeting never calls the server.
+            applyInviteInfo(canInvite: true, shareURL: MeetingSimulation.shareURL, inMeeting: [])
+            return
+        }
+        #endif
+        guard !isPreview, let session, let bookingID else { return }
+        Task { @MainActor [weak self] in
+            guard let details = await session.meetingBookingDetails(id: bookingID, forceRefresh: force) else { return }
+            let endedAt = details.endedAt
+            self?.applyInviteInfo(
+                canInvite: MeetingInviteRules.showsInvite(online: true, canInvite: details.canInvite, status: details.status, endedAt: endedAt),
+                shareURL: MeetingInviteRules.showsShare(online: true, shareUrl: details.shareUrl, status: details.status, endedAt: endedAt)
+                    ? MeetingInviteRules.shareURL(details.shareUrl) : nil,
+                inMeeting: MeetingInviteUI.excludedIDs(details)
+            )
+        }
+    }
+
+    private func applyInviteInfo(canInvite: Bool, shareURL: String?, inMeeting: Set<String>) {
+        let changed = canInvite != self.canInvite || shareURL != self.shareURL
+        self.canInvite = canInvite
+        self.shareURL = shareURL
+        inMeetingIDs = inMeeting
+        if changed { moreButton.menu = moreMenu() }
+        peopleSheet?.setInviteActions(invite: canInvite, share: shareURL != nil)
+    }
+
+    /// Over the open sheet (people) or the meeting.
+    private func showInvitePicker() {
+        guard canInvite else { return }
+        let presenter = topPresenter
+        #if DEBUG
+        if let simulation {
+            // Made-up colleagues; "Gửi lời mời" only pretends.
+            MeetingInviteUI.presentPicker(
+                from: presenter, dark: true, excluded: inMeetingIDs,
+                load: { (simulation.inviteCandidates, nil) },
+                invite: { ids in .invited(ids.count) },
+                onInvited: { _ in }
+            )
+            return
+        }
+        #endif
+        guard let session, let bookingID else { return }
+        MeetingInviteUI.presentPicker(
+            session: session, bookingID: bookingID, excluded: inMeetingIDs, from: presenter, dark: true,
+            onInvited: { [weak self] in self?.loadInviteInfo(force: false) }
+        )
+    }
+
+    private func shareLink(source: UIView?) {
+        guard let shareURL else { return }
+        MeetingInviteUI.share(url: shareURL, from: topPresenter, source: source, dark: true)
     }
 
     override func viewDidLayoutSubviews() {
@@ -1645,19 +2059,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     private func presentSheet(_ root: UIViewController, detents: [UISheetPresentationController.Detent], undimmedMedium: Bool = false) {
         guard presentedViewController == nil else { return }
         let navigation = UINavigationController(rootViewController: root)
-        navigation.overrideUserInterfaceStyle = .dark
-        navigation.view.tintColor = MeetingStyle.red
-        // Solid, so text never sits on the video behind a glass sheet.
-        navigation.view.backgroundColor = MeetingStyle.sheet
-        root.view.backgroundColor = MeetingStyle.sheet
-        let bar = UINavigationBarAppearance()
-        bar.configureWithOpaqueBackground()
-        bar.backgroundColor = MeetingStyle.sheet
-        bar.shadowColor = UIColor.white.withAlphaComponent(0.08)
-        bar.titleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 17, weight: .bold)]
-        navigation.navigationBar.standardAppearance = bar
-        navigation.navigationBar.scrollEdgeAppearance = bar
-        navigation.navigationBar.compactAppearance = bar
+        MeetingStyle.applySheetStyle(navigation)
         if let controller = navigation.sheetPresentationController {
             controller.detents = detents
             controller.prefersGrabberVisible = true
@@ -1672,9 +2074,12 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         sheet.onMuteAll = { [weak self] in self?.control("mute-all", body: [:], done: "Đã tắt mic của mọi người.") }
         sheet.onMute = { [weak self] identity in self?.control("mute", body: ["identity": identity], done: nil) }
         sheet.onRemove = { [weak self] identity, name in self?.confirmRemove(identity: identity, name: name) }
+        sheet.onInvite = { [weak self] in self?.showInvitePicker() }
+        sheet.onShare = { [weak self] source in self?.shareLink(source: source) }
         peopleSheet = sheet
         presentSheet(sheet, detents: [.medium(), .large()])
         sheet.reload(people: peopleForSheet, isOrganizer: join.isOrganizer == true)
+        sheet.setInviteActions(invite: canInvite, share: shareURL != nil)
     }
 
     private func confirmRemove(identity: String, name: String) {
@@ -1801,7 +2206,22 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
                 state: on ? .on : .off
             ) { [weak self] _ in self?.setSameRoom(!on) }])
         }
-        return UIMenu(children: [screen, sameRoomItem, reactions, people, devices])
+        // Everyone (not only the organiser) can invite and share the link,
+        // once the details have said so (the menu is rebuilt then: plain
+        // items, so the open menu never changes under the finger).
+        var inviteItems: [UIMenuElement] = []
+        if canInvite {
+            inviteItems.append(UIAction(title: "Mời thêm người", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
+                self?.showInvitePicker()
+            })
+        }
+        if shareURL != nil {
+            inviteItems.append(UIAction(title: "Chia sẻ link", image: UIImage(systemName: "link")) { [weak self] _ in
+                self?.shareLink(source: self?.moreButton)
+            })
+        }
+        let before: [UIMenuElement] = [screen, sameRoomItem, reactions, people]
+        return UIMenu(children: before + inviteItems + [devices])
     }
 
     // MARK: "Ngồi cùng phòng"
@@ -2350,6 +2770,11 @@ private final class MeetingPeopleSheet: UITableViewController {
     var onMuteAll: (() -> Void)?
     var onMute: ((String) -> Void)?
     var onRemove: ((String, String) -> Void)?
+    /// "Mời thêm người" and "Chia sẻ link" (the tapped button, for the iPad popover).
+    var onInvite: (() -> Void)?
+    var onShare: ((UIView) -> Void)?
+    private var showsInvite = false
+    private var showsShare = false
     private struct Row { let identity: String; let name: String; let mic: Bool; let hand: Bool; let quality: String?; let isSelf: Bool }
     private var rows: [Row] = []
     private var isOrganizer = false
@@ -2358,9 +2783,109 @@ private final class MeetingPeopleSheet: UITableViewController {
         super.viewDidLoad()
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "person")
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Đóng", style: .plain, target: self, action: #selector(close))
+        buildInviteHeader()
     }
 
     @objc private func close() { dismiss(animated: true) }
+
+    /// Shown to everyone once the meeting's details allow it.
+    func setInviteActions(invite: Bool, share: Bool) {
+        guard invite != showsInvite || share != showsShare else { return }
+        showsInvite = invite
+        showsShare = share
+        guard isViewLoaded else { return }
+        buildInviteHeader()
+    }
+
+    private func buildInviteHeader() {
+        guard showsInvite || showsShare else {
+            tableView.tableHeaderView = nil
+            return
+        }
+        var buttons: [UIButton] = []
+        if showsInvite {
+            buttons.append(headerButton("Mời thêm người", icon: "person.badge.plus", color: MeetingStyle.red) { [weak self] _ in
+                self?.onInvite?()
+            })
+        }
+        if showsShare {
+            let share = headerButton("Chia sẻ link", icon: "link", color: MeetingStyle.sheetCard) { _ in }
+            share.addAction(UIAction { [weak self, weak share] _ in
+                guard let share else { return }
+                self?.onShare?(share)
+            }, for: .touchUpInside)
+            buttons.append(share)
+        }
+        let row = UIStackView(arrangedSubviews: buttons)
+        row.spacing = 10
+        row.distribution = .fillEqually
+        // Large text: one button per line, so no title is cut.
+        row.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        let stack = UIStackView(arrangedSubviews: [row])
+        stack.axis = .vertical
+        stack.spacing = 8
+        if showsShare {
+            let hint = UILabel()
+            hint.text = MeetingInviteRules.shareHint
+            hint.font = .preferredFont(forTextStyle: .footnote)
+            hint.adjustsFontForContentSizeCategory = true
+            hint.textColor = MeetingStyle.secondaryText
+            hint.numberOfLines = 0
+            stack.addArrangedSubview(hint)
+        }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 1))
+        header.backgroundColor = MeetingStyle.sheet
+        header.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
+        ])
+        tableView.tableHeaderView = header
+        sizeInviteHeader()
+    }
+
+    private func headerButton(_ title: String, icon: String, color: UIColor, action: @escaping UIActionHandler) -> UIButton {
+        var configuration = UIButton.Configuration.filled()
+        configuration.baseBackgroundColor = color
+        configuration.baseForegroundColor = .white
+        configuration.cornerStyle = .large
+        configuration.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+        configuration.imagePadding = 6
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 10, bottom: 11, trailing: 10)
+        var text = AttributedString(title)
+        text.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14, weight: .semibold))
+        configuration.attributedTitle = text
+        let button = UIButton(configuration: configuration, primaryAction: UIAction(handler: action))
+        button.accessibilityLabel = title
+        return button
+    }
+
+    /// A table header keeps the frame it is given: fit it to its content.
+    private func sizeInviteHeader() {
+        guard let header = tableView.tableHeaderView, tableView.bounds.width > 0 else { return }
+        let size = header.systemLayoutSizeFitting(
+            CGSize(width: tableView.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        )
+        guard abs(header.frame.height - size.height) > 0.5 || abs(header.frame.width - tableView.bounds.width) > 0.5 else { return }
+        header.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: size.height)
+        tableView.tableHeaderView = header
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        sizeInviteHeader()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            buildInviteHeader()
+        }
+    }
 
     func reload(people: [MeetingPerson], isOrganizer: Bool) {
         self.isOrganizer = isOrganizer
@@ -2504,6 +3029,19 @@ private final class MeetingDevicesSheet: UIViewController {
 /// first colleague share their screen. Not in Release builds.
 private final class MeetingSimulation {
     static let ownIdentity = "sim-self"
+    /// "Chia sẻ link" in the simulation (never opened by the tests).
+    static let shareURL = "https://sukavinagroup.net/hop/xem-truoc"
+
+    /// "Mời thêm người" in the simulation: made-up colleagues not in it.
+    var inviteCandidates: [MeetingInvitee] {
+        [
+            ("Lý Gia Bảo", "Kinh doanh"), ("Tạ Ngọc Diệp", "Kế toán"), ("Mai Xuân Hải", "Kỹ thuật"),
+            ("Châu Thị Hồng", "Nhân sự"), ("Kiều Văn Long", "Kho vận"), ("Quách Thùy Linh", "Kinh doanh"),
+            ("Hà Đức Phúc", "Kỹ thuật"), ("Lâm Mỹ Tâm", "Hành chính"),
+        ].enumerated().map { index, person in
+            MeetingInvitee(id: "sim-invite-\(index + 1)", fullName: person.0, employeeCode: String(format: "SIM%03d", index + 1), department: person.1)
+        }
+    }
     private static let names = [
         "Nguyễn Văn An", "Trần Thị Bình", "Lê Hoàng Cường", "Phạm Thu Dung", "Hoàng Minh Đức", "Vũ Thị Hà",
         "Đặng Quốc Huy", "Bùi Thanh Lan", "Đỗ Mạnh Khoa", "Ngô Thị Mai", "Dương Văn Nam",

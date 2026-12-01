@@ -300,7 +300,8 @@ struct MeetingBookingSheet: View {
             .pickerStyle(.segmented)
 
             VStack(alignment: .leading, spacing: 7) {
-                Text("Nội dung cuộc họp")
+                // Optional online: empty sends just the type ("Nội bộ").
+                Text(MeetingBookingForm.contentLabel(online: room.online))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color(uiColor: .secondaryLabel))
                 TextField("Ví dụ: Họp kế hoạch tuần", text: $title)

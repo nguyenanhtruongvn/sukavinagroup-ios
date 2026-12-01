@@ -21,6 +21,12 @@ enum MeetingBookingForm {
         return content.isEmpty ? type : "\(type) · \(content)"
     }
 
+    /// The content field's label. Online meetings may leave it empty (the
+    /// title is then just the type, `title(type:text:)`); rooms keep it.
+    static func contentLabel(online: Bool) -> String {
+        online ? "Nội dung cuộc họp (không bắt buộc)" : "Nội dung cuộc họp"
+    }
+
     /// A typed title or chosen invitees would be lost by closing.
     static func hasUnsavedInput(title: String, selectedCount: Int) -> Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedCount > 0
@@ -64,6 +70,65 @@ enum MeetingBookingForm {
     ) -> [Invitee] {
         guard !departments.isEmpty else { return [] }
         return invitees.filter { departments.contains($0.department) && !selected.contains($0.id) }
+    }
+}
+
+/// "Mời thêm người" and "Chia sẻ link" for an online meeting: in its details
+/// and inside the meeting. The server decides who may invite (`canInvite`:
+/// the organiser and invited people until the meeting ends) and gives the
+/// link (`shareUrl`); both are missing on older servers, which hides them.
+/// Anyone opening the link must still sign in and be invited (the website
+/// checks it).
+enum MeetingInviteRules {
+    static let shareHint = "Chỉ người được mời mới vào được bằng link này."
+
+    static func shareText(url: String) -> String {
+        "Mời bạn vào cuộc họp trực tuyến: \(url)"
+    }
+
+    /// The link to share: an http(s) address, nil otherwise (hide the button).
+    static func shareURL(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", url.host?.isEmpty == false else { return nil }
+        return raw
+    }
+
+    /// A meeting still open: not cancelled and not ended (`endedAt`).
+    static func isOpen(status: String, endedAt: String?) -> Bool {
+        guard status != "cancelled" else { return false }
+        return endedAt?.trimmingCharacters(in: .whitespaces).isEmpty ?? true
+    }
+
+    static func showsInvite(online: Bool, canInvite: Bool?, status: String, endedAt: String?) -> Bool {
+        online && canInvite == true && isOpen(status: status, endedAt: endedAt)
+    }
+
+    static func showsShare(online: Bool, shareUrl: String?, status: String, endedAt: String?) -> Bool {
+        online && shareURL(shareUrl) != nil && isOpen(status: status, endedAt: endedAt)
+    }
+
+    /// "Đã mời 2 người."
+    static func invitedMessage(count: Int) -> String {
+        "Đã mời \(count) người."
+    }
+
+    /// The picker's list: everyone not in the meeting yet (`excluding`: the
+    /// organiser and the invited), matching the name, code or department;
+    /// everyone when the query is empty. Sorted by name for Vietnamese readers.
+    static func candidates<Invitee: MeetingInviteeSearchable>(
+        _ invitees: [Invitee], excluding: Set<String>, query: String
+    ) -> [Invitee] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return invitees
+            .filter { !excluding.contains($0.id) }
+            .filter {
+                query.isEmpty
+                    || $0.fullName.localizedCaseInsensitiveContains(query)
+                    || $0.employeeCode.localizedCaseInsensitiveContains(query)
+                    || $0.department.localizedCaseInsensitiveContains(query)
+            }
+            .sorted { $0.fullName.localizedCaseInsensitiveCompare($1.fullName) == .orderedAscending }
     }
 }
 

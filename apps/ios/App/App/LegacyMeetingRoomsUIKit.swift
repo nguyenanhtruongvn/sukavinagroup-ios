@@ -1606,7 +1606,8 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
         }, for: .valueChanged)
         card.addArrangedSubview(typeControl)
 
-        let contentLabel = label("Nội dung cuộc họp", style: .caption1, weight: .semibold, color: .secondaryLabel)
+        // Optional online: empty sends just the type ("Nội bộ").
+        let contentLabel = label(MeetingBookingForm.contentLabel(online: room.online), style: .caption1, weight: .semibold, color: .secondaryLabel)
         styleField(titleField, placeholder: "Ví dụ: Họp kế hoạch tuần", icon: nil, height: 48)
         titleField.delegate = self
         titleField.addAction(UIAction { [weak self] _ in self?.renderConfirm() }, for: .editingChanged)
@@ -2618,6 +2619,10 @@ private final class LegacyMeetingDetailController: UIViewController {
             ))
         }
 
+        if let details, displayedRoom.online, !isLimitedViewer, let invite = inviteShareCard(details) {
+            content.addArrangedSubview(invite)
+        }
+
         if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
             let minutes = minutesCard ?? MeetingMinutesCardView(session: session, bookingID: details.id, accent: accent)
             minutesCard = minutes
@@ -2646,6 +2651,67 @@ private final class LegacyMeetingDetailController: UIViewController {
         let footer = label("Thông tin được đồng bộ theo thời gian thực.", style: .caption1, color: .secondaryLabel)
         footer.textAlignment = .center
         content.addArrangedSubview(footer)
+    }
+
+    /// "Mời thêm người" and "Chia sẻ link" (as in MeetingBookingDetailSheet);
+    /// nil when the server allows neither (or is too old to say).
+    private func inviteShareCard(_ details: MeetingBookingDetails) -> UIView? {
+        let endedAt = current.endedAt ?? details.endedAt
+        let canInvite = MeetingInviteRules.showsInvite(online: true, canInvite: details.canInvite, status: current.status, endedAt: endedAt)
+        let shareURL = MeetingInviteRules.showsShare(online: true, shareUrl: details.shareUrl, status: current.status, endedAt: endedAt)
+            ? MeetingInviteRules.shareURL(details.shareUrl) : nil
+        guard canInvite || shareURL != nil else { return nil }
+        var rows: [UIView] = []
+        if canInvite {
+            var configuration = UIButton.Configuration.filled()
+            configuration.baseBackgroundColor = accent
+            configuration.baseForegroundColor = .white
+            configuration.image = UIImage(systemName: "person.badge.plus")
+            configuration.imagePadding = 8
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 12, bottom: 13, trailing: 12)
+            var title = AttributedString("Mời thêm người")
+            title.font = .preferredFont(forTextStyle: .headline)
+            configuration.attributedTitle = title
+            let excluded = MeetingInviteUI.excludedIDs(details)
+            let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                MeetingInviteUI.presentPicker(
+                    session: self.session, bookingID: details.id, excluded: excluded, from: self, dark: false,
+                    onInvited: { [weak self] in self?.reloadDetails() }
+                )
+            })
+            rows.append(button)
+        }
+        if let shareURL {
+            var configuration = UIButton.Configuration.tinted()
+            configuration.baseBackgroundColor = accent
+            configuration.baseForegroundColor = accent
+            configuration.image = UIImage(systemName: "square.and.arrow.up")
+            configuration.imagePadding = 8
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 12, bottom: 13, trailing: 12)
+            var title = AttributedString("Chia sẻ link")
+            title.font = .preferredFont(forTextStyle: .headline)
+            configuration.attributedTitle = title
+            let button = UIButton(configuration: configuration)
+            button.addAction(UIAction { [weak self, weak button] _ in
+                guard let self else { return }
+                MeetingInviteUI.share(url: shareURL, from: self, source: button)
+            }, for: .touchUpInside)
+            rows.append(button)
+            rows.append(label(MeetingInviteRules.shareHint, style: .caption1, color: .secondaryLabel))
+        }
+        return card("Mời và chia sẻ", icon: "person.badge.plus", rows)
+    }
+
+    /// After "Mời thêm người": the participants with the new people.
+    private func reloadDetails() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let loaded = await self.session.meetingBookingDetails(id: self.meeting.id) {
+                self.details = loaded
+                self.render()
+            }
+        }
     }
 
     private func heroCard() -> UIView {
