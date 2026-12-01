@@ -339,6 +339,12 @@ final class OnlineMeetingTests: XCTestCase {
         check("chat open")
     }
 
+    private static func anyLabel(in snapshot: XCUIElementSnapshot?, _ match: (String) -> Bool) -> Bool {
+        guard let snapshot else { return false }
+        if match(snapshot.label) { return true }
+        return snapshot.children.contains { anyLabel(in: $0, match) }
+    }
+
     private func send(_ text: String) {
         let input = app.textViews["Nội dung tin nhắn"]
         expect(input, "chat input")
@@ -367,7 +373,9 @@ final class OnlineMeetingTests: XCTestCase {
             let deadline = Date().addingTimeInterval(4)
             var shown = false
             while !shown && Date() < deadline {
-                shown = app.staticTexts.allElementsBoundByIndex.prefix(40).contains { $0.label.contains(emoji) }
+                // One snapshot of the screen: reading elements one by one
+                // raced the bubble fading out ("No matches found for Element").
+                shown = Self.anyLabel(in: try? app.snapshot()) { $0.contains(emoji) }
                 if !shown { pause(0.4) }
             }
             if !shown { fail("missing: reaction bubble") }
