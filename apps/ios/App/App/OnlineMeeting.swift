@@ -2226,7 +2226,13 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         UIView.animate(withDuration: 0.25) { bubble.alpha = 1; bubble.transform = .identity }
         // A timer, not a delayed animation: a 3-second animation keeps the
         // screen "busy" for accessibility and UI tests the whole time.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak bubble] in
+        var visible: TimeInterval = 2.8
+        #if DEBUG
+        // Simulated meeting (UI tests): one screen snapshot can take about as
+        // long as the bubble lives on a slow simulator, so keep it longer.
+        if simulation != nil { visible = 8 }
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + visible) { [weak bubble] in
             guard let bubble, bubble.superview != nil else { return }
             UIView.animate(withDuration: 0.5) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
         }
