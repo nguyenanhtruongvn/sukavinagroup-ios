@@ -2879,7 +2879,9 @@ final class SessionStore: ObservableObject {
             participants: current.participants,
             isLimitedViewer: current.isLimitedViewer,
             endedAt: booking.endedAt ?? current.endedAt,
-            minutesStatus: current.minutesStatus
+            minutesStatus: current.minutesStatus,
+            shareUrl: current.shareUrl,
+            canInvite: current.canInvite
         )
         meetingDetailsCache[booking.id] = MeetingDetailsMemoryEntry(
             savedAt: Date(),
@@ -2909,6 +2911,39 @@ final class SessionStore: ObservableObject {
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    /// "Mời thêm người" (online meetings): the organiser and invited people
+    /// add colleagues; the server sends them the usual `meeting_invite`
+    /// notification. The fresh details replace the cached ones so the
+    /// participant list shows them at once.
+    func inviteToMeeting(bookingID: String, participantIDs: [String]) async -> MeetingInviteOutcome {
+        guard let token else { return .failed("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.") }
+        guard !participantIDs.isEmpty else { return .failed("Hãy chọn người cần mời.") }
+        do {
+            let response: InviteMeetingResponse = try await APIClient.shared.request(
+                "me/meeting-bookings/\(bookingID)/invite",
+                method: "POST",
+                token: token,
+                body: InviteMeetingBody(participantIds: participantIDs)
+            )
+            if let booking = response.booking, booking.id == bookingID {
+                meetingDetailsCache[bookingID] = MeetingDetailsMemoryEntry(savedAt: Date(), value: booking)
+            } else {
+                _ = await meetingBookingDetails(id: bookingID, forceRefresh: true)
+            }
+            // The attendee count on the schedule (the server also broadcasts
+            // the change); never take over a schedule not opened yet.
+            if hasViewedMeetingSchedule {
+                let day = activeMeetingScheduleDate
+                Task { [weak self] in await self?.refreshMeetingSchedule(date: day, force: true) }
+            }
+            return .invited(response.invited ?? participantIDs.count)
+        } catch is CancellationError {
+            return .failed("Chưa gửi được lời mời. Vui lòng thử lại.")
+        } catch {
+            return .failed(error.localizedDescription)
         }
     }
 

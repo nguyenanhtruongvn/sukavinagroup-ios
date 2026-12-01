@@ -198,10 +198,44 @@ struct MeetingBookingDetails: Codable, Identifiable {
     /// Online meetings: "recording", "processing", "ready", "failed" or nil
     /// (no minutes, or an older server or cache). See `MeetingMinutes`.
     let minutesStatus: String?
+    /// Online meetings: the meeting's web link (https://sukavinagroup.net/hop/<id>)
+    /// to share; nil for rooms and on older servers.
+    var shareUrl: String? = nil
+    /// The organiser and invited people may invite more until the online
+    /// meeting ends; nil on older servers (no "Mời thêm người").
+    var canInvite: Bool? = nil
 
     /// Same names as on `MeetingBooking`; details are fetched one at a time.
     var startDate: Date? { VietnamTime.date(fromISO8601: startsAt) }
     var endDate: Date? { VietnamTime.date(fromISO8601: endsAt) }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, roomId, startsAt, endsAt, title, attendeeCount, status, room, employee, participants
+        case isLimitedViewer, endedAt, minutesStatus, shareUrl, canInvite
+    }
+}
+
+extension MeetingBookingDetails {
+    /// The original fields as before; the newer optional ones never fail the
+    /// details (an odd value just hides its button).
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        roomId = try values.decode(String.self, forKey: .roomId)
+        startsAt = try values.decode(String.self, forKey: .startsAt)
+        endsAt = try values.decode(String.self, forKey: .endsAt)
+        title = try values.decode(String.self, forKey: .title)
+        attendeeCount = try values.decode(Int.self, forKey: .attendeeCount)
+        status = try values.decode(String.self, forKey: .status)
+        room = try values.decode(MeetingRoom.self, forKey: .room)
+        employee = try values.decode(MeetingBookingPerson.self, forKey: .employee)
+        participants = try values.decode([MeetingBookingParticipant].self, forKey: .participants)
+        isLimitedViewer = try values.decodeIfPresent(Bool.self, forKey: .isLimitedViewer)
+        endedAt = try values.decodeIfPresent(String.self, forKey: .endedAt)
+        minutesStatus = try values.decodeIfPresent(String.self, forKey: .minutesStatus)
+        shareUrl = (try? values.decodeIfPresent(String.self, forKey: .shareUrl)) ?? nil
+        canInvite = (try? values.decodeIfPresent(Bool.self, forKey: .canInvite)) ?? nil
+    }
 }
 
 /// Searched by the shared booking-form rules (`App/Shared/MeetingSharedRules`).
@@ -223,6 +257,47 @@ struct MeetingInvitee: Codable, Identifiable, MeetingInviteeSearchable {
         department = try values.decodeIfPresent(String.self, forKey: .department) ?? ""
     }
 }
+extension MeetingInvitee {
+    /// Made-up people (simulated meeting in UI tests).
+    init(id: String, fullName: String, employeeCode: String, department: String) {
+        self.id = id
+        self.fullName = fullName
+        self.employeeCode = employeeCode
+        self.department = department
+    }
+}
+
+/// POST me/meeting-bookings/{id}/invite.
+struct InviteMeetingBody: Encodable {
+    let participantIds: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case participantIds
+    }
+}
+
+/// `{ invited, booking }`: the booking's fresh details may be missing or in
+/// another shape on some server version, which must not fail the invite.
+struct InviteMeetingResponse: Decodable {
+    let invited: Int?
+    let booking: MeetingBookingDetails?
+
+    private enum CodingKeys: String, CodingKey {
+        case invited, booking
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        invited = try? values.decodeIfPresent(Int.self, forKey: .invited)
+        booking = try? values.decodeIfPresent(MeetingBookingDetails.self, forKey: .booking)
+    }
+}
+
+enum MeetingInviteOutcome {
+    case invited(Int)
+    case failed(String)
+}
+
 struct CreateMeetingBookingBody: Encodable {
     let roomId: String
     let startsAt: String

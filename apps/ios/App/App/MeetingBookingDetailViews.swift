@@ -188,6 +188,10 @@ struct MeetingBookingDetailSheet: View {
                             endedAt: currentBooking.endedAt ?? details?.endedAt
                         )
                     }
+                    if let details, displayedRoom.online, !isLimitedViewer {
+                        // AnyView keeps this sheet's view type shallow.
+                        AnyView(inviteShareCard(details))
+                    }
                     if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
                         MeetingMinutesSection(bookingID: details.id, accent: accent)
                     }
@@ -228,6 +232,65 @@ struct MeetingBookingDetailSheet: View {
                 Button("Đã hiểu", role: .cancel) {}
             } message: {
                 Text(cancelError ?? "")
+            }
+        }
+    }
+
+    /// "Mời thêm người" (the organiser and invited people, until it ends) and
+    /// "Chia sẻ link" for an online meeting; hidden when the server does not
+    /// send `canInvite` / `shareUrl` (older servers).
+    @ViewBuilder
+    private func inviteShareCard(_ details: MeetingBookingDetails) -> some View {
+        let endedAt = currentBooking.endedAt ?? details.endedAt
+        let status = currentBooking.status
+        let canInvite = MeetingInviteRules.showsInvite(online: true, canInvite: details.canInvite, status: status, endedAt: endedAt)
+        let shareURL = MeetingInviteRules.showsShare(online: true, shareUrl: details.shareUrl, status: status, endedAt: endedAt)
+            ? MeetingInviteRules.shareURL(details.shareUrl) : nil
+        if canInvite || shareURL != nil {
+            detailCard(title: "Mời và chia sẻ", icon: "person.badge.plus") {
+                if canInvite {
+                    Button {
+                        guard let presenter = OnlineMeetingLauncher.topViewController() else { return }
+                        MeetingInviteUI.presentPicker(
+                            session: session, bookingID: details.id, excluded: MeetingInviteUI.excludedIDs(details),
+                            from: presenter, dark: false,
+                            onInvited: { reloadDetails() }
+                        )
+                    } label: {
+                        Label("Mời thêm người", systemImage: "person.badge.plus")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                }
+                if let shareURL {
+                    Button {
+                        guard let presenter = OnlineMeetingLauncher.topViewController() else { return }
+                        MeetingInviteUI.share(url: shareURL, from: presenter)
+                    } label: {
+                        Label("Chia sẻ link", systemImage: "square.and.arrow.up")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(accent)
+                    Text(MeetingInviteRules.shareHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    /// After "Mời thêm người": the participants with the new people.
+    private func reloadDetails() {
+        Task { @MainActor in
+            if let loaded = await session.meetingBookingDetails(id: booking.id) {
+                details = loaded
             }
         }
     }

@@ -29,6 +29,8 @@ final class OnlineMeetingTests: XCTestCase {
     private let forbidden = [
         "Chia sẻ màn hình", "Dừng chia sẻ màn hình", "Tắt mic tất cả", "Tắt mic", "Mời ra",
         "Hủy lịch", "Bỏ lịch", "Xóa", "Đăng xuất", "Gửi đơn", "Duyệt", "Đặt món", "Đổi mật khẩu", "Gia hạn",
+        // "Mời thêm người" is only opened and closed, never sent.
+        "Gửi lời mời",
     ]
 
     private static let liveTitlePrefix = "[Kiểm thử tự động]"
@@ -62,6 +64,8 @@ final class OnlineMeetingTests: XCTestCase {
         reactions(all: true)
         sameRoom()
         peopleSheet(fromHeader: true)
+        invitePicker(fromPeopleSheet: true)
+        shareLink(fromPeopleSheet: false)
         devices()
         rotateAndBackground()
         leaveMeeting()
@@ -89,6 +93,8 @@ final class OnlineMeetingTests: XCTestCase {
         reactions(all: false)
         sameRoom()
         peopleSheet(fromHeader: false)
+        invitePicker(fromPeopleSheet: false)
+        shareLink(fromPeopleSheet: true)
         devices()
         rotateAndBackground()
         leaveMeeting()
@@ -138,6 +144,7 @@ final class OnlineMeetingTests: XCTestCase {
         hand()
         reactions(all: false)
         peopleSheet(fromHeader: true)
+        invitePicker(fromPeopleSheet: false)
         devices()
         rotateAndBackground()
         expect(staticText(containing: "đang chia sẻ màn hình"), "screen share after rotation")
@@ -415,6 +422,98 @@ final class OnlineMeetingTests: XCTestCase {
         check("people sheet")
         tap(app.buttons["Đóng"].firstMatch, "Đóng (people)")
         expectGone(sheet, "people sheet")
+    }
+
+    /// "Mời thêm người" (everyone may invite): the picker lists made-up
+    /// colleagues, searches, ticks one, then closes. "Gửi lời mời" is never
+    /// tapped (in the simulation it would not reach the server anyway).
+    private func invitePicker(fromPeopleSheet: Bool) {
+        let people = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Người tham gia")).firstMatch
+        if fromPeopleSheet {
+            tap(app.buttons["Người tham gia"].firstMatch, "Người tham gia")
+            expect(people, "people sheet")
+            check("people sheet with invite and share")
+            tap(app.buttons["Mời thêm người"].firstMatch, "Mời thêm người (people sheet)")
+        } else {
+            openMore()
+            tap(menuItem("Mời thêm người"), "Mời thêm người")
+        }
+        let picker = app.navigationBars["Mời thêm người"]
+        expect(picker, "invite picker")
+        expect(app.staticTexts["Lý Gia Bảo"], "made-up colleague in the picker", timeout: 10)
+        check("invite picker")
+        let search = app.searchFields.firstMatch
+        tap(search, "invite search")
+        search.typeText("Kỹ thuật")
+        expect(app.staticTexts["Mai Xuân Hải"], "search result")
+        expectGone(app.staticTexts["Lý Gia Bảo"], "filtered out by the search")
+        check("invite search")
+        tap(app.staticTexts["Mai Xuân Hải"], "tick a colleague")
+        expect(staticText(containing: "Đã chọn 1 người"), "selection count")
+        let send = app.buttons["Gửi lời mời"].firstMatch
+        expect(send, "Gửi lời mời")
+        XCTAssertTrue(send.isEnabled, "Gửi lời mời stays disabled after choosing someone")
+        check("invite chosen (not sent)")
+        tap(picker.buttons["Đóng"].firstMatch, "Đóng (invite)")
+        expectGone(picker, "invite picker")
+        if fromPeopleSheet {
+            tap(people.buttons["Đóng"].firstMatch, "Đóng (people)")
+            expectGone(people, "people sheet")
+        }
+        check("invite picker closed")
+    }
+
+    /// "Chia sẻ link": the system share sheet opens (nothing chosen in it)
+    /// and is closed again.
+    private func shareLink(fromPeopleSheet: Bool) {
+        let people = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Người tham gia")).firstMatch
+        if fromPeopleSheet {
+            tap(app.buttons["Người tham gia"].firstMatch, "Người tham gia")
+            expect(people, "people sheet")
+            expect(staticText(containing: "Chỉ người được mời"), "share hint")
+            tap(app.buttons["Chia sẻ link"].firstMatch, "Chia sẻ link (people sheet)")
+        } else {
+            openMore()
+            tap(menuItem("Chia sẻ link"), "Chia sẻ link")
+        }
+        guard let sheet = shareSheet() else { return fail("missing: share sheet") }
+        check("share sheet")
+        closeShareSheet()
+        expectGone(sheet, "share sheet", timeout: 10)
+        if fromPeopleSheet {
+            tap(people.buttons["Đóng"].firstMatch, "Đóng (people)")
+            expectGone(people, "people sheet")
+        }
+        expect(app.buttons["Rời họp"], "meeting after sharing")
+        check("share sheet closed")
+    }
+
+    /// The system share sheet, which names its parts differently across iOS versions.
+    private func shareSheet() -> XCUIElement? {
+        let candidates = [
+            app.otherElements["ActivityListView"],
+            app.navigationBars["UIActivityContentView"],
+            app.cells["Copy"], app.buttons["Copy"], app.cells["Sao chép"], app.buttons["Sao chép"],
+        ]
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let found = candidates.first(where: { $0.firstMatch.exists }) { return found.firstMatch }
+            pause(0.5)
+        }
+        return nil
+    }
+
+    private func closeShareSheet() {
+        for label in ["Close", "Đóng"] {
+            let inSheet = app.otherElements["ActivityListView"].buttons[label].firstMatch
+            if inSheet.exists { inSheet.tap(); pause(1.5); return }
+            let header = app.navigationBars["UIActivityContentView"].buttons[label].firstMatch
+            if header.exists { header.tap(); pause(1.5); return }
+        }
+        // No close button found: tap above the sheet.
+        print("MEETING: closing the share sheet by tapping above it")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        pause(1.5)
     }
 
     private func devices(live: Bool = false) {

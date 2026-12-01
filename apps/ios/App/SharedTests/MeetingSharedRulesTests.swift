@@ -92,4 +92,43 @@ final class MeetingSharedRulesTests: XCTestCase {
         let status = MeetingRoomAvailability.status(meetings: [lateNight], day: now, now: now, calendar: VietnamTime.calendar)
         XCTAssertEqual(status, .busy(until: lateNight.end))
     }
+
+    func testOnlineContentIsOptional() {
+        XCTAssertEqual(MeetingBookingForm.contentLabel(online: true), "Nội dung cuộc họp (không bắt buộc)")
+        XCTAssertEqual(MeetingBookingForm.contentLabel(online: false), "Nội dung cuộc họp")
+        // Empty content online: just the type is sent.
+        XCTAssertEqual(MeetingBookingForm.title(type: "Tiếp khách", text: "  "), "Tiếp khách")
+    }
+
+    func testInviteAndShareShowOnlyForAnOpenOnlineMeeting() {
+        let url = "https://sukavinagroup.net/hop/abc"
+        XCTAssertTrue(MeetingInviteRules.showsInvite(online: true, canInvite: true, status: "confirmed", endedAt: nil))
+        XCTAssertTrue(MeetingInviteRules.showsInvite(online: true, canInvite: true, status: "confirmed", endedAt: " "))
+        XCTAssertFalse(MeetingInviteRules.showsInvite(online: true, canInvite: nil, status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsInvite(online: true, canInvite: false, status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsInvite(online: false, canInvite: true, status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsInvite(online: true, canInvite: true, status: "cancelled", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsInvite(online: true, canInvite: true, status: "confirmed", endedAt: "2026-11-10T10:00:00+07:00"))
+        XCTAssertTrue(MeetingInviteRules.showsShare(online: true, shareUrl: url, status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsShare(online: true, shareUrl: nil, status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsShare(online: true, shareUrl: "", status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsShare(online: true, shareUrl: "javascript:alert(1)", status: "confirmed", endedAt: nil))
+        XCTAssertFalse(MeetingInviteRules.showsShare(online: true, shareUrl: url, status: "confirmed", endedAt: "2026-11-10T10:00:00+07:00"))
+        XCTAssertEqual(MeetingInviteRules.shareURL(" \(url) "), url)
+    }
+
+    func testInviteTexts() {
+        XCTAssertEqual(
+            MeetingInviteRules.shareText(url: "https://sukavinagroup.net/hop/abc"),
+            "Mời bạn vào cuộc họp trực tuyến: https://sukavinagroup.net/hop/abc"
+        )
+        XCTAssertEqual(MeetingInviteRules.invitedMessage(count: 2), "Đã mời 2 người.")
+    }
+
+    func testInviteCandidatesLeaveOutPeopleInTheMeeting() {
+        XCTAssertEqual(MeetingInviteRules.candidates(people, excluding: [], query: " ").map(\.id), ["3", "1", "4", "2"])
+        XCTAssertEqual(MeetingInviteRules.candidates(people, excluding: ["1", "2"], query: "").map(\.id), ["3", "4"])
+        XCTAssertEqual(MeetingInviteRules.candidates(people, excluding: ["1"], query: "kế toán").map(\.id), ["3"])
+        XCTAssertEqual(MeetingInviteRules.candidates(people, excluding: [], query: "00020").map(\.id), ["2"])
+    }
 }

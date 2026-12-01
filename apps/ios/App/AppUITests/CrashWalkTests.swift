@@ -17,6 +17,8 @@ final class CrashWalkTests: XCTestCase {
         "Món nước", "Món chay", "Món thường", "Tăng ca", "Đặt món", "Quét mã nhận món", "Hoàn tất", "Tiếp tục đặt",
         // Joining an online meeting connects and turns on camera and micro.
         "Tham gia họp trực tuyến", "Tham gia ngay", "Rời họp", "Chia sẻ màn hình", "Giơ tay", "Hạ tay", "Tắt mic tất cả", "Tắt mic", "Mời ra",
+        // "Mời thêm người" opens a picker; its send button is never tapped.
+        "Gửi lời mời",
     ]
 
     override func setUpWithError() throws {
@@ -83,6 +85,17 @@ final class CrashWalkTests: XCTestCase {
             if tapIfPresent("Thêm"), tapIfPresent("Ngồi cùng phòng") {
                 check("Họp trực tuyến: Ngồi cùng phòng tắt")
             }
+        }
+        // Everyone may invite and share the link (made-up data in the preview).
+        if tapIfPresent("Thêm"), tapIfPresent("Mời thêm người") {
+            check("Họp trực tuyến: Mời thêm người")
+            closeInvitePicker()
+            check("Họp trực tuyến: Mời thêm người closed")
+        }
+        if tapIfPresent("Thêm"), tapIfPresent("Chia sẻ link") {
+            check("Họp trực tuyến: Chia sẻ link")
+            closeShareSheet()
+            check("Họp trực tuyến: Chia sẻ link closed")
         }
         if tapIfPresent("Thêm"), tapIfPresent("Thiết bị") {
             check("Họp trực tuyến: Thiết bị")
@@ -160,6 +173,7 @@ final class CrashWalkTests: XCTestCase {
         for day in ["Ngày mai", "Hôm nay"] where tapIfPresent(day) { check("Phòng họp: \(day)") }
         if tapIfPresent("Lịch của tôi") {
             check("Phòng họp: Lịch của tôi")
+            meetingDetail()
             dismissOverlays(); check("Lịch của tôi: closed")
         }
         if tapIfPresent("Xem lịch") { check("Phòng họp: timeline"); close() }
@@ -177,6 +191,31 @@ final class CrashWalkTests: XCTestCase {
             close()
             check("Họp trực tuyến: closed")
         }
+    }
+
+    /// The first meeting in "Lịch của tôi": its details, and for an online
+    /// meeting "Mời thêm người" (picker opened and closed, nobody invited)
+    /// and "Chia sẻ link" (share sheet opened and closed). Nothing is sent.
+    private func meetingDetail() {
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Xem chi tiết cuộc họp")).firstMatch
+        guard tapSafely(card) else { print("WALK: no meeting in Lịch của tôi"); return }
+        pause(3)
+        check("Lịch của tôi: chi tiết cuộc họp")
+        app.swipeUp(); pause(1)
+        check("Chi tiết cuộc họp: scroll")
+        if tapIfPresent("Mời thêm người", exactButtonOnly: true) {
+            check("Chi tiết cuộc họp: Mời thêm người")
+            closeInvitePicker()
+            check("Chi tiết cuộc họp: Mời thêm người closed")
+        }
+        if tapIfPresent("Chia sẻ link", exactButtonOnly: true) {
+            check("Chi tiết cuộc họp: Chia sẻ link")
+            closeShareSheet()
+            check("Chi tiết cuộc họp: Chia sẻ link closed")
+        }
+        // Back to "Lịch của tôi" (the details' own "Đóng").
+        close()
+        check("Chi tiết cuộc họp: closed")
     }
 
     private func notifications() {
@@ -300,6 +339,26 @@ final class CrashWalkTests: XCTestCase {
             if tapSafely(app.buttons[title].firstMatch) { pause(1.5); return }
         }
         goBack()
+    }
+
+    /// "Mời thêm người": its own "Đóng", not the screen behind it.
+    private func closeInvitePicker() {
+        let picker = app.navigationBars["Mời thêm người"]
+        if tapSafely(picker.buttons["Đóng"].firstMatch) { pause(1.5); return }
+        close()
+    }
+
+    /// The system share sheet: its close button, else a tap above it.
+    private func closeShareSheet() {
+        for label in ["Close", "Đóng"] {
+            if tapSafely(app.otherElements["ActivityListView"].buttons[label].firstMatch)
+                || tapSafely(app.navigationBars["UIActivityContentView"].buttons[label].firstMatch) {
+                pause(1.5)
+                return
+            }
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        pause(1.5)
     }
 
     private func goBack() {
