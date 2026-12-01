@@ -1418,9 +1418,11 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func applyInviteInfo(canInvite: Bool, shareURL: String?, inMeeting: Set<String>) {
+        let changed = canInvite != self.canInvite || shareURL != self.shareURL
         self.canInvite = canInvite
         self.shareURL = shareURL
         inMeetingIDs = inMeeting
+        if changed { moreButton.menu = moreMenu() }
         peopleSheet?.setInviteActions(invite: canInvite, share: shareURL != nil)
     }
 
@@ -2205,23 +2207,21 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
             ) { [weak self] _ in self?.setSameRoom(!on) }])
         }
         // Everyone (not only the organiser) can invite and share the link,
-        // once the details have said so.
-        let inviteItems = UIDeferredMenuElement.uncached { [weak self] completion in
-            guard let self else { return completion([]) }
-            var items: [UIMenuElement] = []
-            if self.canInvite {
-                items.append(UIAction(title: "Mời thêm người", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
-                    self?.showInvitePicker()
-                })
-            }
-            if self.shareURL != nil {
-                items.append(UIAction(title: "Chia sẻ link", image: UIImage(systemName: "link")) { [weak self] _ in
-                    self?.shareLink(source: self?.moreButton)
-                })
-            }
-            completion(items)
+        // once the details have said so (the menu is rebuilt then: plain
+        // items, so the open menu never changes under the finger).
+        var inviteItems: [UIMenuElement] = []
+        if canInvite {
+            inviteItems.append(UIAction(title: "Mời thêm người", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
+                self?.showInvitePicker()
+            })
         }
-        return UIMenu(children: [screen, sameRoomItem, reactions, people, inviteItems, devices])
+        if shareURL != nil {
+            inviteItems.append(UIAction(title: "Chia sẻ link", image: UIImage(systemName: "link")) { [weak self] _ in
+                self?.shareLink(source: self?.moreButton)
+            })
+        }
+        let before: [UIMenuElement] = [screen, sameRoomItem, reactions, people]
+        return UIMenu(children: before + inviteItems + [devices])
     }
 
     // MARK: "Ngồi cùng phòng"
