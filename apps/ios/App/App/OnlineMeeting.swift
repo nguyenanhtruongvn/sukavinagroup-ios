@@ -1326,8 +1326,15 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         buildLayout()
         events.onChange = { [weak self] in self?.refresh() }
         events.onChat = { [weak self] data in
-            guard let message = try? JSONDecoder().decode(MeetingChat.Message.self, from: data) else { return }
-            self?.addChat([message], countUnread: true)
+            guard let self, let message = try? JSONDecoder().decode(MeetingChat.Message.self, from: data) else { return }
+            self.addChat([message], countUnread: true)
+            // A long message arrives as a preview: fetch the full text.
+            if message.truncated == true {
+                Task { @MainActor [weak self] in
+                    guard let self, let history = try? await MeetingChat.history(token: self.join.token) else { return }
+                    self.addChat(history, countUnread: false)
+                }
+            }
         }
         events.onReaction = { [weak self] data, name in
             guard let emoji = MeetingReactions.emoji(in: data) else { return }
@@ -2009,11 +2016,25 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func addChat(_ incoming: [MeetingChat.Message], countUnread: Bool) {
-        let known = Set(chatMessages.map(\.id))
-        let fresh = incoming.filter { !$0.id.isEmpty && !known.contains($0.id) }
-        guard !fresh.isEmpty else { return }
-        chatMessages = (chatMessages + fresh).sorted { $0.createdAt < $1.createdAt }
-        if countUnread && chatSheet == nil { unreadChat += fresh.count }
+        var byId = Dictionary(chatMessages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var fresh = 0
+        var changed = false
+        for message in incoming where !message.id.isEmpty {
+            if let known = byId[message.id] {
+                // The full text replaces the preview of a long message.
+                if known.truncated == true && message.truncated != true {
+                    byId[message.id] = message
+                    changed = true
+                }
+            } else {
+                byId[message.id] = message
+                fresh += 1
+                changed = true
+            }
+        }
+        guard changed else { return }
+        chatMessages = byId.values.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
+        if countUnread && chatSheet == nil { unreadChat += fresh }
         chatButton.setBadge(unreadChat)
         chatSheet?.show(chatMessages, own: ownIdentity)
     }
@@ -2444,6 +2465,8 @@ enum MeetingChat {
         let senderName: String
         let text: String
         let createdAt: String
+        /// Broadcast of a long message: `text` is a preview; the history has it all.
+        var truncated: Bool? = nil
     }
 
     private struct ErrorBody: Decodable { let message: String? }
@@ -2678,7 +2701,8 @@ private final class MeetingChatSheet: UIViewController, UITextViewDelegate {
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         let current = textView.text as NSString? ?? ""
-        return current.replacingCharacters(in: range, with: text).count <= 2000
+        // No practical limit: only what one request can carry (as the API).
+        return current.replacingCharacters(in: range, with: text).utf16.count <= 30_000
     }
 
     private func send() {
