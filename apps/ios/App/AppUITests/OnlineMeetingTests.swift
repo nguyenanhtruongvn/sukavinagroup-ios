@@ -72,6 +72,22 @@ final class OnlineMeetingTests: XCTestCase {
     }
 
     /// The pre-join screen's close button leaves without joining.
+    /// The online room card with your meeting running now: status and
+    /// "Tham gia ngay" sit next to the photo, above "Đặt lịch họp" (never
+    /// tapped: made-up meeting).
+    func testRoomCardLiveMeeting() throws {
+        app.launchArguments += ["-UITestRoomCardPreview"]
+        app.launch()
+        let join = app.buttons["Tham gia ngay"].firstMatch
+        expect(join, "Tham gia ngay on the card", timeout: 30)
+        let schedule = app.buttons["Đặt lịch họp"].firstMatch
+        expect(schedule, "Đặt lịch họp on the card")
+        expect(staticText(containing: "Đang diễn ra"), "live status on the card")
+        XCTAssertLessThan(join.frame.maxY, schedule.frame.minY, "Join must sit above Đặt lịch họp.")
+        XCTAssertGreaterThan(join.frame.minX, schedule.frame.minX + 40, "Join must sit beside the photo, not under it.")
+        check("room card live meeting")
+    }
+
     func testSimulatedPrejoinClose() throws {
         openSimulated(people: 1)
         prejoinToggles()

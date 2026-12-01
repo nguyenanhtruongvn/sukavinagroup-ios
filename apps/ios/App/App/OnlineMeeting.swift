@@ -98,6 +98,37 @@ enum OnlineMeetingLauncher {
         controller.modalPresentationStyle = .fullScreen
         topViewController()?.present(controller, animated: false)
     }
+
+    /// UI tests only (launch argument -UITestRoomCardPreview): a physical room
+    /// card and the online room card with your meeting running now (made-up
+    /// data, the join button is never tapped). Not in Release builds.
+    static func presentRoomCardPreviewForUITests() {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T? {
+            try? JSONDecoder().decode(type, from: Data(json.utf8))
+        }
+        guard
+            let office = decode(MeetingRoom.self, #"{"id":"preview-office","name":"Trụ sở chính","location":"","imageUrl":"","capacity":12,"equipment":[],"active":true,"online":false}"#),
+            let online = decode(MeetingRoom.self, #"{"id":"preview-online","name":"Họp trực tuyến","location":"","imageUrl":"","capacity":50,"equipment":[],"active":true,"online":true}"#),
+            let live = decode(MeetingBooking.self, """
+                {"id":"preview-live","roomId":"preview-online","startsAt":"\(iso.string(from: now.addingTimeInterval(-240)))","endsAt":"\(iso.string(from: now.addingTimeInterval(3_360)))","title":"Nội bộ · Giao ban","attendeeCount":3,"status":"confirmed","isMine":true,"isOwner":true,"canJoin":true}
+                """)
+        else { return }
+        let cards = ScrollView {
+            VStack(spacing: 14) {
+                MeetingRoomCard(room: office, bookings: [], day: now, now: now, onBook: {}, onSchedule: {})
+                MeetingRoomCard(room: online, bookings: [live], day: now, now: now, onBook: {}, onSchedule: {})
+            }
+            .padding(16)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .accessibilityIdentifier("Xem trước thẻ phòng họp")
+        let controller = UIHostingController(rootView: cards)
+        controller.modalPresentationStyle = .fullScreen
+        topViewController()?.present(controller, animated: false)
+    }
     #endif
 
     static func topViewController() -> UIViewController? {
@@ -1326,8 +1357,15 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         buildLayout()
         events.onChange = { [weak self] in self?.refresh() }
         events.onChat = { [weak self] data in
-            guard let message = try? JSONDecoder().decode(MeetingChat.Message.self, from: data) else { return }
-            self?.addChat([message], countUnread: true)
+            guard let self, let message = try? JSONDecoder().decode(MeetingChat.Message.self, from: data) else { return }
+            self.addChat([message], countUnread: true)
+            // A long message arrives as a preview: fetch the full text.
+            if message.truncated == true {
+                Task { @MainActor [weak self] in
+                    guard let self, let history = try? await MeetingChat.history(token: self.join.token) else { return }
+                    self.addChat(history, countUnread: false)
+                }
+            }
         }
         events.onReaction = { [weak self] data, name in
             guard let emoji = MeetingReactions.emoji(in: data) else { return }
@@ -2009,11 +2047,25 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func addChat(_ incoming: [MeetingChat.Message], countUnread: Bool) {
-        let known = Set(chatMessages.map(\.id))
-        let fresh = incoming.filter { !$0.id.isEmpty && !known.contains($0.id) }
-        guard !fresh.isEmpty else { return }
-        chatMessages = (chatMessages + fresh).sorted { $0.createdAt < $1.createdAt }
-        if countUnread && chatSheet == nil { unreadChat += fresh.count }
+        var byId = Dictionary(chatMessages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var fresh = 0
+        var changed = false
+        for message in incoming where !message.id.isEmpty {
+            if let known = byId[message.id] {
+                // The full text replaces the preview of a long message.
+                if known.truncated == true && message.truncated != true {
+                    byId[message.id] = message
+                    changed = true
+                }
+            } else {
+                byId[message.id] = message
+                fresh += 1
+                changed = true
+            }
+        }
+        guard changed else { return }
+        chatMessages = byId.values.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
+        if countUnread && chatSheet == nil { unreadChat += fresh }
         chatButton.setBadge(unreadChat)
         chatSheet?.show(chatMessages, own: ownIdentity)
     }
@@ -2174,7 +2226,13 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
         UIView.animate(withDuration: 0.25) { bubble.alpha = 1; bubble.transform = .identity }
         // A timer, not a delayed animation: a 3-second animation keeps the
         // screen "busy" for accessibility and UI tests the whole time.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak bubble] in
+        var visible: TimeInterval = 2.8
+        #if DEBUG
+        // Simulated meeting (UI tests): one screen snapshot can take about as
+        // long as the bubble lives on a slow simulator, so keep it longer.
+        if simulation != nil { visible = 8 }
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + visible) { [weak bubble] in
             guard let bubble, bubble.superview != nil else { return }
             UIView.animate(withDuration: 0.5) { bubble.alpha = 0 } completion: { _ in bubble.removeFromSuperview() }
         }
@@ -2383,7 +2441,8 @@ enum OnlineMeetingCard {
     }
 }
 
-/// iOS 18+ card row: "Đang diễn ra 09:00–10:00   [Tham gia ngay]".
+/// iOS 18+ card, next to the room photo: "● Đang diễn ra · 09:00" over a
+/// "Tham gia ngay" button.
 struct OnlineQuickJoinRow: View {
     @Environment(\.sessionActions) private var sessionActions
     let booking: MeetingBooking
@@ -2393,42 +2452,43 @@ struct OnlineQuickJoinRow: View {
     private let green = Color(red: 0.09, green: 0.66, blue: 0.34)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text((booking.startDate ?? now) <= now ? "Đang diễn ra" : "Sắp bắt đầu")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(AppTheme.text(green))
-                    Text(MeetingPresentation.range(booking, online: true))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    joining = true
-                    Task { @MainActor in
-                        errorMessage = await OnlineMeetingLauncher.join(session: sessionActions.store, bookingID: booking.id, title: booking.title)
-                        joining = false
-                    }
-                } label: {
-                    Label(joining ? "Đang vào…" : "Tham gia ngay", systemImage: "video.fill")
-                        .font(.subheadline.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .foregroundStyle(.white)
-                        .background(green)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(joining)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(green)
+                    .frame(width: 7, height: 7)
+                Text("\((booking.startDate ?? now) <= now ? "Đang diễn ra" : "Sắp bắt đầu") · \(MeetingPresentation.range(booking, online: true))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.text(green))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
+            Button {
+                joining = true
+                Task { @MainActor in
+                    errorMessage = await OnlineMeetingLauncher.join(session: sessionActions.store, bookingID: booking.id, title: booking.title)
+                    joining = false
+                }
+            } label: {
+                Label(joining ? "Đang vào…" : "Tham gia ngay", systemImage: "video.fill")
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .foregroundStyle(.white)
+                    .background(green)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(joining)
             if let errorMessage {
-                Text(errorMessage).font(.caption).foregroundStyle(.red)
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(10)
-        .background(green.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -2444,6 +2504,8 @@ enum MeetingChat {
         let senderName: String
         let text: String
         let createdAt: String
+        /// Broadcast of a long message: `text` is a preview; the history has it all.
+        var truncated: Bool? = nil
     }
 
     private struct ErrorBody: Decodable { let message: String? }
@@ -2678,7 +2740,8 @@ private final class MeetingChatSheet: UIViewController, UITextViewDelegate {
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         let current = textView.text as NSString? ?? ""
-        return current.replacingCharacters(in: range, with: text).count <= 2000
+        // No practical limit: only what one request can carry (as the API).
+        return current.replacingCharacters(in: range, with: text).utf16.count <= 30_000
     }
 
     private func send() {

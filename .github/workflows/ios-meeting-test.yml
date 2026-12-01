@@ -288,6 +288,7 @@ jobs:
             -only-testing:AppUITests/OnlineMeetingTests/testSimulatedFourPeopleGrid \
             -only-testing:AppUITests/OnlineMeetingTests/testSimulatedSevenPeopleGrid \
             -only-testing:AppUITests/OnlineMeetingTests/testSimulatedScreenShare \
+            -only-testing:AppUITests/OnlineMeetingTests/testRoomCardLiveMeeting \
             -retry-tests-on-failure -test-iterations 2 \
             > "$RUNNER_TEMP/test.log" 2>&1
           STATUS=$?

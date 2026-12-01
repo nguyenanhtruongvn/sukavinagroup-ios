@@ -451,20 +451,22 @@ struct MeetingRoomCard: View {
                     }
 
                     // Directly below the title: row two for a short name,
-                    // row three when its name spans two lines.
-                    Text(availabilityText)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.text(statusColor))
-                        .fixedSize(horizontal: false, vertical: true)
+                    // row three when its name spans two lines. Your online
+                    // meeting open now takes this place (status + join), so
+                    // the card stays compact.
+                    if room.online, let joinable = OnlineMeetingCard.joinable(bookings, now: now) {
+                        OnlineQuickJoinRow(booking: joinable, now: now)
+                    } else {
+                        Text(availabilityText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.text(statusColor))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onSchedule)
-
-            if room.online, let joinable = OnlineMeetingCard.joinable(bookings, now: now) {
-                OnlineQuickJoinRow(booking: joinable, now: now)
-            }
 
             Button(action: isAvailable ? onBook : onSchedule) {
                 HStack(spacing: 7) {
