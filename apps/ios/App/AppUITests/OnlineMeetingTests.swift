@@ -54,7 +54,8 @@ final class OnlineMeetingTests: XCTestCase {
         prejoinToggles()
         joinFromPrejoin()
         expectPeople(1)
-        expect(app.descendants(matching: .any)["Cuộc họp đang được ghi âm"], "recording pill")
+        // As production: recording is silent, so no notice on screen.
+        expectGone(app.descendants(matching: .any)["Cuộc họp đang được ghi âm"], "recording pill", timeout: 2)
         microAndCamera()
         chat(closeBySwipe: true)
         hand()
