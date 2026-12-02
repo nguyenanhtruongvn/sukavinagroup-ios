@@ -1074,7 +1074,8 @@ private final class OnlineMeetingTile: UIView, UIContextMenuInteractionDelegate 
         // Camera off: the card in the person's colour, their name under the avatar.
         backgroundColor = camera == nil ? MeetingStyle.tileTint(for: name) : MeetingStyle.tile
         let micOn = person.micOn
-        let badge = person.role?.badge
+        // A guest's name already ends in "(Khách)".
+        let badge = person.role == .guest && name.hasSuffix("(Khách)") ? nil : person.role?.badge
         centerName.isHidden = camera != nil || compact
         // The name shows once: under the avatar (with a muted micro beside
         // it), or in the pill over the video. No pill holding only a micro.
@@ -3708,16 +3709,6 @@ enum MeetingOrientation {
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
     }
 
-    /// Turns the viewer sideways (the button, for people with rotation lock on).
-    static func rotate(_ controller: UIViewController) {
-        guard UIDevice.current.userInterfaceIdiom != .pad,
-              let scene = controller.view.window?.windowScene else { return }
-        allowsLandscape = true
-        controller.setNeedsUpdateOfSupportedInterfaceOrientations()
-        let landscape = scene.interfaceOrientation.isLandscape
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .portrait : .landscapeRight)) { _ in }
-    }
-
     private static var activeScene: UIWindowScene? {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
     }
@@ -5011,6 +5002,10 @@ private final class MeetingLobbySheet: UITableViewController {
 /// the phone (or "Xoay màn hình") for landscape. Closes by itself when the
 /// sharing stops.
 private final class MeetingScreenViewer: UIViewController, UIScrollViewDelegate {
+    /// Holds the picture; turned a quarter when "Xoay màn hình" is on while
+    /// the phone is held upright (no forced interface rotation).
+    private let holder = UIView()
+    private var turned = false
     private let scroll = UIScrollView()
     private let content = UIView()
     private let videoView = VideoView()
@@ -5068,15 +5063,21 @@ private final class MeetingScreenViewer: UIViewController, UIScrollViewDelegate 
         let close = Self.roundButton(symbol: "xmark", label: "Đóng") { [weak self] in self?.close() }
         let rotate = Self.roundButton(symbol: "rotate.right", label: "Xoay màn hình") { [weak self] in
             guard let self else { return }
-            MeetingOrientation.rotate(self)
+            self.turned.toggle()
+            self.scroll.setZoomScale(1, animated: false)
+            UIView.animate(withDuration: 0.3) {
+                self.view.setNeedsLayout()
+                self.view.layoutIfNeeded()
+            }
         }
-        [scroll, close, rotate, nameLabel].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
+        // Frames, not constraints: the holder is turned by a transform.
+        holder.backgroundColor = .black
+        scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        holder.addSubview(scroll)
+        view.addSubview(holder)
+        [close, rotate, nameLabel].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             close.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
             close.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
             rotate.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
@@ -5110,6 +5111,15 @@ private final class MeetingScreenViewer: UIViewController, UIScrollViewDelegate 
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // "Xoay màn hình" with the phone upright: the picture turns a quarter
+        // inside the screen (the phone held sideways turns the whole screen).
+        let bounds = view.bounds
+        let turn = turned && bounds.height > bounds.width
+        holder.transform = .identity
+        holder.bounds = CGRect(origin: .zero, size: turn ? CGSize(width: bounds.height, height: bounds.width) : bounds.size)
+        holder.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        holder.transform = turn ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+        scroll.frame = holder.bounds
         // Not zoomed: the picture fills the screen (also after turning it).
         guard scroll.zoomScale <= scroll.minimumZoomScale + 0.001 else { return }
         content.frame = CGRect(origin: .zero, size: scroll.bounds.size)
