@@ -192,6 +192,10 @@ struct MeetingBookingDetailSheet: View {
                         // AnyView keeps this sheet's view type shallow.
                         AnyView(inviteShareCard(details))
                     }
+                    if let details, displayedRoom.online, !isLimitedViewer, let entries = details.attendance,
+                       !MeetingAttendanceText.rows(entries).isEmpty {
+                        AnyView(MeetingAttendanceSection(entries: entries, accent: accent))
+                    }
                     if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
                         MeetingMinutesSection(bookingID: details.id, accent: accent)
                     }
@@ -277,6 +281,15 @@ struct MeetingBookingDetailSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(accent)
+                }
+                // Guest links need the newer server (it also sends `attendance`).
+                if canInvite, details.attendance != nil {
+                    MeetingGuestInviteButton(accent: accent) { source in
+                        guard let presenter = OnlineMeetingLauncher.topViewController() else { return }
+                        MeetingInviteUI.inviteGuest(session: session, bookingID: details.id, from: presenter, source: source, dark: false)
+                    }
+                }
+                if shareURL != nil {
                     Text(MeetingInviteRules.shareHint)
                         .font(.caption)
                         .foregroundStyle(.secondary)
