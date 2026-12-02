@@ -315,6 +315,21 @@ enum MeetingModeration {
     }
 }
 
+/// A reaction the server relays for an external guest (guests cannot send
+/// data themselves): `{emoji, name, identity}` with no sender participant.
+enum MeetingRelayedReaction {
+    /// The emoji and name to show, or nil (unknown emoji, no name, or our own echo).
+    static func parse(_ data: Data, localIdentity: String, allowed: [String]) -> (emoji: String, name: String)? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let emoji = object["emoji"] as? String, allowed.contains(emoji),
+              let raw = object["name"] as? String else { return nil }
+        let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        guard !name.isEmpty else { return nil }
+        if let identity = object["identity"] as? String, !localIdentity.isEmpty, identity == localIdentity { return nil }
+        return (emoji, name)
+    }
+}
+
 /// `sukavina.notice` packets from the server (no sender participant).
 enum MeetingNotice {
     static let topic = "sukavina.notice"
