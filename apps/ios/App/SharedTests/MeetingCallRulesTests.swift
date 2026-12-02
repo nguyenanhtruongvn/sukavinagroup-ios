@@ -181,6 +181,18 @@ final class MeetingCallRulesTests: XCTestCase {
         XCTAssertEqual(MeetingAttendanceText.title([]), "Điểm danh")
     }
 
+    func testRelayedGuestReaction() {
+        let allowed = ["👍", "🎉"]
+        let parsed = MeetingRelayedReaction.parse(data(#"{"emoji":"👍","name":" Lan ","identity":"guest-1"}"#), localIdentity: "emp-1", allowed: allowed)
+        XCTAssertEqual(parsed?.emoji, "👍")
+        XCTAssertEqual(parsed?.name, "Lan")
+        // Our own echo, an unknown emoji, no name, or a bad packet: nothing.
+        XCTAssertNil(MeetingRelayedReaction.parse(data(#"{"emoji":"👍","name":"Lan","identity":"guest-1"}"#), localIdentity: "guest-1", allowed: allowed))
+        XCTAssertNil(MeetingRelayedReaction.parse(data(#"{"emoji":"<b>","name":"Lan"}"#), localIdentity: "emp-1", allowed: allowed))
+        XCTAssertNil(MeetingRelayedReaction.parse(data(#"{"emoji":"👍","name":"  "}"#), localIdentity: "emp-1", allowed: allowed))
+        XCTAssertNil(MeetingRelayedReaction.parse(data("nope"), localIdentity: "emp-1", allowed: allowed))
+    }
+
     func testGuestShareText() {
         XCTAssertTrue(MeetingInviteRules.guestShareText(url: "https://sukavinagroup.net/khach/t").hasSuffix("https://sukavinagroup.net/khach/t"))
     }

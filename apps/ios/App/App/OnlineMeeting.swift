@@ -720,8 +720,16 @@ private final class OnlineMeetingRoomEvents: NSObject, RoomDelegate, @unchecked 
     func room(_ room: Room, didUpdateConnectionState connectionState: ConnectionState, from oldConnectionState: ConnectionState) { change() }
     func room(_ room: Room, participant: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType: EncryptionType) {
         if topic == MeetingReactions.topic {
+            guard let participant else {
+                // Relayed by the server for a guest: the name it gives, never
+                // our own echo.
+                let me = room.localParticipant.identity?.stringValue ?? ""
+                guard let relayed = MeetingRelayedReaction.parse(data, localIdentity: me, allowed: MeetingReactions.allowed) else { return }
+                let packet = (try? JSONSerialization.data(withJSONObject: ["emoji": relayed.emoji])) ?? data
+                DispatchQueue.main.async { [weak self] in self?.onReaction?(packet, relayed.name) }
+                return
+            }
             // The name comes from LiveKit (set by the server), never the payload.
-            guard let participant else { return }
             let name = Self.name(participant)
             DispatchQueue.main.async { [weak self] in self?.onReaction?(data, name) }
             return
@@ -3656,7 +3664,9 @@ extension SessionStore {
     func joinOnlineMeeting(bookingID: String) async throws -> OnlineMeetingJoin {
         guard let token else { throw NetworkError.unauthorized }
         return try await APIClient.shared.request(
-            "me/meeting-bookings/\(bookingID)/join", method: "POST", token: token
+            // renew=1: the meeting screen asks /join again before any new
+            // connect, so a 10-minute token is enough (older builds keep 6 h).
+            "me/meeting-bookings/\(bookingID)/join?renew=1", method: "POST", token: token
         )
     }
 
