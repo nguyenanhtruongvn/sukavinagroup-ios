@@ -185,11 +185,17 @@ jobs:
           bash "$SIM" grant "$UDID"
           FAILED=0
           N=0
-          for CASE in "1" "2" "4" "3 share"; do
+          # "attendance": the meeting details' Điểm danh (UIKit on iOS 16).
+          for CASE in "1" "2" "4" "3 share" "2 lobby" "2 disconnect" "attendance"; do
             N=$((N + 1))
             PEOPLE="${CASE%% *}"
             ARGS=(-UITestOnlineMeetingPreview -UITestMeetingAutoJoin -UITestMeetingPeople "$PEOPLE")
-            [ "$CASE" != "${CASE% share}" ] && ARGS+=(-UITestMeetingShare)
+            case "$CASE" in
+              *share) ARGS+=(-UITestMeetingShare) ;;
+              *lobby) ARGS+=(-UITestMeetingLobby) ;;
+              *disconnect) ARGS+=(-UITestMeetingDisconnect) ;;
+              attendance) ARGS=(-UITestAttendancePreview) ;;
+            esac
             xcrun simctl terminate "$UDID" net.sukavinagroup.user 2>/dev/null || true
             LAUNCH="$(xcrun simctl launch "$UDID" net.sukavinagroup.user "${ARGS[@]}")"
             PID="$(echo "$LAUNCH" | awk -F': ' '{print $2}')"
@@ -207,7 +213,7 @@ jobs:
             FAILED=1
           fi
           [ $FAILED -eq 0 ] || { echo "::error::iOS 16 launch checks failed."; exit 1; }
-          echo "MEETING: iOS 16 passed (1, 2, 4 people and a screen share)"
+          echo "MEETING: iOS 16 passed (1, 2, 4 people, a screen share, guests, a lost connection, attendance)"
 
       - name: Keep the screenshots
         if: always()
@@ -289,6 +295,9 @@ jobs:
             -only-testing:AppUITests/OnlineMeetingTests/testSimulatedSevenPeopleGrid \
             -only-testing:AppUITests/OnlineMeetingTests/testSimulatedScreenShare \
             -only-testing:AppUITests/OnlineMeetingTests/testRoomCardLiveMeeting \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedLobby \
+            -only-testing:AppUITests/OnlineMeetingTests/testSimulatedReconnect \
+            -only-testing:AppUITests/OnlineMeetingTests/testAttendancePreview \
             -retry-tests-on-failure -test-iterations 2 \
             > "$RUNNER_TEMP/test.log" 2>&1
           STATUS=$?

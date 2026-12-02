@@ -2336,6 +2336,7 @@ final class OnlineMeetingViewController: UIViewController, UIGestureRecognizerDe
                 self.showStatus(nil, loading: false)
                 self.startRefreshTimer()
                 self.refresh()
+                self.loadLobby()
                 self.showToast("Đã kết nối lại cuộc họp")
             }
             return
@@ -3804,6 +3805,7 @@ enum MeetingAttendanceCard {
             item.spacing = 2
             item.isAccessibilityElement = true
             item.accessibilityLabel = "\(row.name), \(row.detail)"
+            item.accessibilityTraits = .staticText
             stack.addArrangedSubview(item)
         }
         stack.isLayoutMarginsRelativeArrangement = true
@@ -4670,8 +4672,9 @@ private final class MeetingPeopleSheet: UITableViewController {
         tableView.reconfigureRows(at: changed)
     }
 
-    private func applyTitle() {
-        title = "Người tham gia (\(rows.count))"
+        let text = "Người tham gia (\(rows.count))"
+        let text = "Người tham gia ((rows.count))"
+        if title != text { title = text }
         let item: UIBarButtonItem? = canModerate ? muteAllItem : nil
         if navigationItem.rightBarButtonItem !== item { navigationItem.rightBarButtonItem = item }
     }
@@ -4870,6 +4873,7 @@ private final class MeetingToastView: MeetingPill {
             addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         } else {
             isUserInteractionEnabled = false
+            accessibilityTraits = .staticText
         }
     }
     required init?(coder: NSCoder) { nil }

@@ -19,6 +19,10 @@ final class CrashWalkTests: XCTestCase {
         "Tham gia họp trực tuyến", "Tham gia ngay", "Rời họp", "Chia sẻ màn hình", "Giơ tay", "Hạ tay", "Tắt mic tất cả", "Tắt mic", "Mời ra",
         // "Mời thêm người" opens a picker; its send button is never tapped.
         "Gửi lời mời",
+        // A real guest link is created on the server (tapped only in the
+        // made-up previews below); moderation and reconnecting change things.
+        "Mời khách ngoài công ty", "Kết thúc cho mọi người", "Cho vào", "Từ chối",
+        "Giao quyền đồng chủ trì", "Thu hồi quyền đồng chủ trì", "Kết nối lại",
     ]
 
     override func setUpWithError() throws {
@@ -105,7 +109,74 @@ final class CrashWalkTests: XCTestCase {
             check("Họp trực tuyến: Cảm xúc")
             if tapIfPresent("👍") { check("Họp trực tuyến: 👍") }
         }
+        // The made-up guest link (no server in the preview).
+        if tapIfPresent("Thêm"), tapIfPresent("Mời khách ngoài công ty", allowForbiddenPrefix: true) {
+            check("Họp trực tuyến: Mời khách ngoài công ty")
+            closeShareSheet()
+            check("Họp trực tuyến: Mời khách ngoài công ty closed")
+        }
+        // A person's actions in the list (opened, then "Hủy").
+        if tapIfPresent("Người tham gia") {
+            check("Họp trực tuyến: Người tham gia (hành động)")
+            let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Người tham gia: ")).firstMatch
+            if tapSafely(row) {
+                pause(1.5)
+                check("Họp trực tuyến: hành động của một người")
+                _ = tapIfPresent("Hủy", exactButtonOnly: true)
+            }
+            close()
+        }
+        // Chat open, then its micro switch (the sheet covers the buttons).
+        if tapIfPresent("Chat") {
+            if tapSafely(app.buttons["Micro trong trò chuyện"].firstMatch) { pause(1); check("Họp trực tuyến: micro trong chat") }
+            close()
+        }
         check("Họp trực tuyến: done")
+    }
+
+    /// Made-up guests knocking, a pinned tile, the shared screen full screen
+    /// and a lost connection, in the meeting preview (no sign-in, no server).
+    func testOnlineMeetingProPreview() throws {
+        app.launchArguments += [
+            "-UITestOnlineMeetingPreview", "-UITestMeetingAutoJoin", "-UITestMeetingPeople", "4",
+            "-UITestMeetingShare", "-UITestMeetingLobby", "-UITestMeetingDisconnect",
+        ]
+        app.launch()
+        pause(6)
+        check("Họp trực tuyến: khách gõ cửa")
+        // The disconnect comes after 3 s: the reason and "Kết nối lại".
+        check("Họp trực tuyến: mất kết nối")
+        if tapIfPresent("Kết nối lại", exactButtonOnly: true, allowForbiddenPrefix: true) {
+            pause(2)
+            check("Họp trực tuyến: kết nối lại")
+        }
+        if tapIfPresent("Xem", exactButtonOnly: true) {
+            check("Họp trực tuyến: Phòng chờ")
+            close()
+        }
+        if tapIfPresent("Xem toàn màn hình", exactButtonOnly: true) {
+            check("Họp trực tuyến: màn hình chia sẻ toàn màn hình")
+            if tapIfPresent("Xoay màn hình", exactButtonOnly: true) { pause(1.5); check("Họp trực tuyến: xoay ngang") }
+            if tapIfPresent("Xoay màn hình", exactButtonOnly: true) { pause(1.5) }
+            close()
+            check("Họp trực tuyến: màn hình chia sẻ closed")
+        }
+        check("Họp trực tuyến: pro done")
+    }
+
+    /// "Điểm danh" and "Mời khách ngoài công ty" of meeting details with
+    /// made-up data (no sign-in, no server).
+    func testMeetingAttendancePreview() throws {
+        app.launchArguments += ["-UITestAttendancePreview"]
+        app.launch()
+        pause(5)
+        check("Điểm danh: preview")
+        if tapIfPresent("Mời khách ngoài công ty", allowForbiddenPrefix: true) {
+            check("Điểm danh: Mời khách ngoài công ty")
+            closeShareSheet()
+        }
+        app.swipeUp()
+        check("Điểm danh: done")
     }
 
     // MARK: - Screens
