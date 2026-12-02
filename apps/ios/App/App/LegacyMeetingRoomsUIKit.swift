@@ -522,10 +522,12 @@ private final class LegacyMeetingRoomsController: UIViewController, UITableViewD
             onBook: { [weak self] in self?.openBooking(room) },
             onMoveUp: path.row > 0 ? { [weak self] in self?.move(room, by: -1) } : nil,
             onMoveDown: path.row < rooms.count - 1 ? { [weak self] in self?.move(room, by: 1) } : nil,
-            onJoin: { [weak self] booking in
-                guard let self else { return }
+            onJoin: { [weak self] booking, done in
+                guard let self else { return done() }
                 Task { @MainActor in
-                    if let failure = await OnlineMeetingLauncher.join(session: self.session, bookingID: booking.id, title: booking.title) {
+                    let failure = await OnlineMeetingLauncher.join(session: self.session, bookingID: booking.id, title: booking.title)
+                    done()
+                    if let failure {
                         self.present(OnlineMeetingJoinUI.alert(failure), animated: true)
                     }
                 }
@@ -658,7 +660,8 @@ private final class LegacyRoomCardCell: UITableViewCell {
     private var isOnline = false
     /// Your online meeting open now: the button becomes "Tham gia ngay".
     private var joinable: MeetingBooking?
-    private var onJoin: ((MeetingBooking) -> Void)?
+    /// Join, then `done` (the button is disabled until then: no double join).
+    private var onJoin: ((MeetingBooking, @escaping () -> Void) -> Void)?
     private var imageTask: Task<Void, Never>?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -779,7 +782,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
 
     func configure(room: MeetingRoom, bookings: [MeetingBooking], day: Date, now: Date,
                    onSchedule: @escaping () -> Void, onBook: @escaping () -> Void,
-                   onMoveUp: (() -> Void)?, onMoveDown: (() -> Void)?, onJoin: ((MeetingBooking) -> Void)? = nil) {
+                   onMoveUp: (() -> Void)?, onMoveDown: (() -> Void)?, onJoin: ((MeetingBooking, @escaping () -> Void) -> Void)? = nil) {
         self.onSchedule = onSchedule
         self.onBook = onBook
         self.onMoveUp = onMoveUp
@@ -818,6 +821,8 @@ private final class LegacyRoomCardCell: UITableViewCell {
         configuration.cornerStyle = .fixed
         configuration.background.cornerRadius = 12
         actionButton.configuration = configuration
+        // A reused cell: no spinner left over from another room.
+        setJoining(joinable != nil && OnlineMeetingLauncher.isJoining)
         applyColors()
         loadPhoto(room)
     }
@@ -868,8 +873,21 @@ private final class LegacyRoomCardCell: UITableViewCell {
     }
 
     @objc private func tappedAction() {
-        if let joinable, let onJoin { return onJoin(joinable) }
+        if let joinable, let onJoin {
+            // "Tham gia ngay" once: disabled with a spinner until the join is done.
+            guard !joiningMeeting, !OnlineMeetingLauncher.isJoining else { return }
+            setJoining(true)
+            return onJoin(joinable) { [weak self] in self?.setJoining(false) }
+        }
         available ? onBook() : onSchedule()
+    }
+
+    private var joiningMeeting = false
+
+    private func setJoining(_ joining: Bool) {
+        joiningMeeting = joining
+        actionButton.isEnabled = !joining
+        actionButton.configuration?.showsActivityIndicator = joining
     }
     @objc private func tappedInfo() { onSchedule() }
 }
@@ -2623,6 +2641,11 @@ private final class LegacyMeetingDetailController: UIViewController {
             content.addArrangedSubview(invite)
         }
 
+        if let details, displayedRoom.online, !isLimitedViewer, let entries = details.attendance,
+           let attendance = MeetingAttendanceCard.make(entries: entries, accent: accent) {
+            content.addArrangedSubview(attendance)
+        }
+
         if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
             let minutes = minutesCard ?? MeetingMinutesCardView(session: session, bookingID: details.id, accent: accent)
             minutesCard = minutes
@@ -2698,6 +2721,19 @@ private final class LegacyMeetingDetailController: UIViewController {
                 MeetingInviteUI.share(url: shareURL, from: self, source: button)
             }, for: .touchUpInside)
             rows.append(button)
+        }
+        // Guest links need the newer server (it also sends `attendance`).
+        if canInvite, details.attendance != nil {
+            let bookingID = details.id
+            rows.append(MeetingAttendanceCard.guestButton(accent: accent) { [weak self] button in
+                guard let self else { return }
+                MeetingInviteUI.inviteGuest(session: self.session, bookingID: bookingID, from: self, source: button, dark: false) { [weak button] busy in
+                    button?.isEnabled = !busy
+                    button?.configuration?.showsActivityIndicator = busy
+                }
+            })
+        }
+        if shareURL != nil {
             rows.append(label(MeetingInviteRules.shareHint, style: .caption1, color: .secondaryLabel))
         }
         return card("Mời và chia sẻ", icon: "person.badge.plus", rows)

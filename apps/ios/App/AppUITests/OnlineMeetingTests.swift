@@ -5,7 +5,10 @@ import XCTest
 /// Simulated tests (`testSimulated…`, no sign-in, no network): the meeting
 /// screen in its DEBUG preview (-UITestOnlineMeetingPreview) with made-up
 /// colleagues (-UITestMeetingPeople n, -UITestMeetingShare), one test per
-/// layout, every screen and control.
+/// layout, every screen and control; guests knocking (-UITestMeetingLobby),
+/// a lost connection (-UITestMeetingDisconnect) and the meeting details'
+/// attendance (-UITestAttendancePreview). Open, close and simulated actions
+/// only: nothing reaches a server.
 ///
 /// Live test (`testLiveMeeting`, only with SUKAVINA_MEETING_LIVE=1): signs in
 /// with the test account, books a real online meeting titled
@@ -31,6 +34,8 @@ final class OnlineMeetingTests: XCTestCase {
         "Hủy lịch", "Bỏ lịch", "Xóa", "Đăng xuất", "Gửi đơn", "Duyệt", "Đặt món", "Đổi mật khẩu", "Gia hạn",
         // "Mời thêm người" is only opened and closed, never sent.
         "Gửi lời mời",
+        // Ending the meeting for everyone is only offered, never chosen.
+        "Kết thúc cho mọi người",
     ]
 
     private static let liveTitlePrefix = "[Kiểm thử tự động]"
@@ -66,9 +71,74 @@ final class OnlineMeetingTests: XCTestCase {
         peopleSheet(fromHeader: true)
         invitePicker(fromPeopleSheet: true)
         shareLink(fromPeopleSheet: false)
+        guestLink(fromPeopleSheet: false)
         devices()
         rotateAndBackground()
+        leaveOptions()
         leaveMeeting()
+    }
+
+    /// Guests knock (moderators see them): the banner, "Phòng chờ", one
+    /// turned away and one let in (made-up guests, no server).
+    func testSimulatedLobby() throws {
+        openSimulated(people: 2, extra: ["-UITestMeetingLobby"])
+        joinFromPrejoin()
+        expectPeople(2)
+        expect(staticText(containing: "2 khách đang chờ vào"), "lobby banner", timeout: 10)
+        check("lobby banner")
+        tap(app.buttons["Xem"].firstMatch, "Xem (phòng chờ)")
+        let lobby = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Phòng chờ")).firstMatch
+        expect(lobby, "lobby sheet")
+        expect(app.staticTexts["Phạm Hải"], "waiting guest")
+        check("lobby sheet")
+        tap(app.tables.buttons["Từ chối"].firstMatch, "Từ chối (Phạm Hải)")
+        expectGone(app.staticTexts["Phạm Hải"], "denied guest")
+        check("guest denied")
+        tap(app.tables.buttons["Cho vào"].firstMatch, "Cho vào (Lâm Thu Trang)")
+        // The last guest decided: the sheet closes by itself.
+        expectGone(lobby, "lobby sheet")
+        expect(anyText(containing: "Lâm Thu Trang (Khách) đã vào cuộc họp"), "joined toast")
+        expectPeople(3)
+        check("guest admitted")
+        peopleSheet(fromHeader: true, expectName: "Lâm Thu Trang (Khách)")
+        leaveMeeting()
+    }
+
+    /// The connection is lost: the reason and "Kết nối lại"; tapping it
+    /// brings the meeting back (simulated, no network).
+    func testSimulatedReconnect() throws {
+        openSimulated(people: 2, extra: ["-UITestMeetingDisconnect"])
+        joinFromPrejoin()
+        let again = app.buttons["Kết nối lại"]
+        expect(again, "Kết nối lại", timeout: 10)
+        expect(staticText(containing: "Mất kết nối tới cuộc họp"), "disconnect reason")
+        expect(app.buttons["Rời họp"], "Rời họp while disconnected")
+        check("disconnected")
+        tap(again.firstMatch, "Kết nối lại")
+        expectGone(again, "Kết nối lại", timeout: 10)
+        expect(anyText(containing: "Đã kết nối lại"), "reconnected toast")
+        expectPeople(2)
+        check("reconnected")
+        microAndCamera()
+        leaveMeeting()
+    }
+
+    /// Meeting details' "Điểm danh" and "Mời khách ngoài công ty" (made-up
+    /// data; iOS 18+ SwiftUI, iOS 16/17 UIKit, as the real details).
+    func testAttendancePreview() throws {
+        app.launchArguments += ["-UITestAttendancePreview"]
+        app.launch()
+        expect(anyText(containing: "Điểm danh (3 người)"), "attendance title", timeout: 30)
+        expect(anyText(containing: "đang trong phòng"), "still in the meeting")
+        expect(anyText(containing: "Phạm Hải (Khách)"), "guest in the attendance")
+        check("attendance")
+        let guest = button(containing: "Mời khách ngoài công ty")
+        tap(guest, "Mời khách ngoài công ty")
+        guard let sheet = shareSheet() else { return fail("missing: guest share sheet") }
+        check("guest share sheet")
+        closeShareSheet()
+        expectGone(sheet, "guest share sheet", timeout: 10)
+        check("guest share sheet closed")
     }
 
     /// The pre-join screen's close button leaves without joining.
@@ -105,12 +175,14 @@ final class OnlineMeetingTests: XCTestCase {
         dragOwnPicture()
         microAndCamera()
         chat(closeBySwipe: false)
+        chatThenPeople()
         hand()
         reactions(all: false)
         sameRoom()
         peopleSheet(fromHeader: false)
         invitePicker(fromPeopleSheet: false)
         shareLink(fromPeopleSheet: true)
+        guestLink(fromPeopleSheet: true)
         devices()
         rotateAndBackground()
         leaveMeeting()
@@ -122,11 +194,13 @@ final class OnlineMeetingTests: XCTestCase {
         joinFromPrejoin()
         expectPeople(4)
         expectTiles(others: 3)
+        pinTile()
         microAndCamera()
         chat(closeBySwipe: true)
         hand()
         reactions(all: false)
         peopleSheet(fromHeader: true)
+        moderation()
         devices()
         rotateAndBackground()
         leaveMeeting()
@@ -155,6 +229,7 @@ final class OnlineMeetingTests: XCTestCase {
         expectPeople(3)
         expect(staticText(containing: "đang chia sẻ màn hình"), "screen-share name")
         check("screen share")
+        screenViewer()
         microAndCamera()
         chat(closeBySwipe: false)
         hand()
@@ -262,8 +337,8 @@ final class OnlineMeetingTests: XCTestCase {
 
     // MARK: - Meeting steps
 
-    private func openSimulated(people: Int, share: Bool = false) {
-        app.launchArguments += ["-UITestOnlineMeetingPreview", "-UITestMeetingPeople", String(people)]
+    private func openSimulated(people: Int, share: Bool = false, extra: [String] = []) {
+        app.launchArguments += ["-UITestOnlineMeetingPreview", "-UITestMeetingPeople", String(people)] + extra
         if share { app.launchArguments.append("-UITestMeetingShare") }
         app.launch()
         expect(app.buttons["Vào họp"], "pre-join screen", timeout: 30)
@@ -323,13 +398,30 @@ final class OnlineMeetingTests: XCTestCase {
         }
     }
 
+    /// A chat message on screen (selectable text: a text view, not a label).
+    private func chatText(_ text: String, exact: Bool = true) -> XCUIElement {
+        let format = exact
+            ? "(label == %@ OR value == %@) AND identifier != 'Nội dung tin nhắn'"
+            : "(label CONTAINS %@ OR value CONTAINS %@) AND identifier != 'Nội dung tin nhắn'"
+        return app.descendants(matching: .any).matching(NSPredicate(format: format, text, text)).firstMatch
+    }
+
     private func chat(closeBySwipe: Bool) {
         let text = "Tin nhắn thử \(step)"
         openChat()
         send(text)
-        expect(app.staticTexts[text], "own chat bubble")
-        expect(staticText(containing: "Đã nhận: \(text)"), "reply bubble", timeout: 6)
+        expect(chatText(text), "own chat bubble")
+        expect(chatText("Đã nhận: \(text)", exact: false), "reply bubble", timeout: 6)
         check("chat reply")
+        // The sheet covers the meeting's buttons: its own micro switch.
+        let micro = app.buttons["Micro trong trò chuyện"].firstMatch
+        expect(micro, "micro in the chat")
+        let before = micro.value as? String
+        tap(micro, "Micro (trò chuyện)")
+        expectValue(micro, before == "đang bật" ? "đang tắt" : "đang bật", "Micro (trò chuyện)")
+        tap(micro, "Micro (trò chuyện) back")
+        expectValue(micro, before ?? "", "Micro (trò chuyện)")
+        check("micro in the chat")
         tap(app.buttons["Đóng"].firstMatch, "Đóng (chat)")
         expectGone(app.navigationBars["Trò chuyện"], "chat closed by Đóng")
         check("chat closed")
@@ -350,7 +442,7 @@ final class OnlineMeetingTests: XCTestCase {
     private func liveChat(_ text: String) {
         openChat()
         send(text)
-        expect(app.staticTexts[text], "sent chat message", timeout: 15)
+        expect(chatText(text), "sent chat message", timeout: 15)
         check("chat message sent")
         tap(app.buttons["Đóng"].firstMatch, "Đóng (chat)")
         expectGone(app.navigationBars["Trò chuyện"], "chat closed")
@@ -587,8 +679,124 @@ final class OnlineMeetingTests: XCTestCase {
 
     private func leaveMeeting() {
         tap(app.buttons["Rời họp"].firstMatch, "Rời họp")
+        // A host or co-host chooses between leaving and ending for everyone.
+        let justLeave = app.buttons["Rời khỏi cuộc họp"].firstMatch
+        if justLeave.waitForExistence(timeout: 3) { tap(justLeave, "Rời khỏi cuộc họp") }
         expectGone(app.buttons["Rời họp"], "meeting screen", timeout: 10)
         check("left the meeting")
+    }
+
+    /// The host's "Rời họp": "Rời khỏi cuộc họp" or "Kết thúc cho mọi
+    /// người" (offered, then cancelled).
+    private func leaveOptions() {
+        tap(app.buttons["Rời họp"].firstMatch, "Rời họp (options)")
+        expect(app.buttons["Rời khỏi cuộc họp"], "leave only")
+        expect(app.buttons["Kết thúc cho mọi người"], "end for everyone")
+        check("leave options")
+        // iOS 26+ shows the choices as a menu without "Hủy": tap beside it.
+        let cancel = app.buttons["Hủy"].firstMatch
+        if cancel.waitForExistence(timeout: 2) {
+            tap(cancel, "Hủy (leave options)")
+        } else {
+            print("MEETING: closing the leave options by tapping beside them")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            pause(1.5)
+        }
+        expectGone(app.buttons["Kết thúc cho mọi người"], "leave options")
+        expect(app.buttons["Rời họp"], "still in the meeting")
+    }
+
+    /// Chat open at half height, then the header's people button: the chat
+    /// closes and the people list opens.
+    private func chatThenPeople() {
+        openChat()
+        tap(app.buttons["Người tham gia"].firstMatch, "Người tham gia (over the chat)")
+        let people = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Người tham gia")).firstMatch
+        expect(people, "people sheet after the chat")
+        expectGone(app.navigationBars["Trò chuyện"], "chat closed for the people list")
+        check("chat then people")
+        tap(people.buttons["Đóng"].firstMatch, "Đóng (people)")
+        expectGone(people, "people sheet")
+    }
+
+    /// "Mời khách ngoài công ty": the share sheet with the (made-up) guest link.
+    private func guestLink(fromPeopleSheet: Bool) {
+        let people = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Người tham gia")).firstMatch
+        if fromPeopleSheet {
+            tap(app.buttons["Người tham gia"].firstMatch, "Người tham gia")
+            expect(people, "people sheet")
+            tap(app.buttons["Mời khách ngoài công ty"].firstMatch, "Mời khách ngoài công ty (people sheet)")
+        } else {
+            openMore()
+            tap(menuItem("Mời khách ngoài công ty"), "Mời khách ngoài công ty")
+        }
+        guard let sheet = shareSheet() else { return fail("missing: guest share sheet") }
+        check("guest share sheet")
+        closeShareSheet()
+        expectGone(sheet, "guest share sheet", timeout: 10)
+        if fromPeopleSheet {
+            tap(people.buttons["Đóng"].firstMatch, "Đóng (people)")
+            expectGone(people, "people sheet")
+        }
+        expect(app.buttons["Rời họp"], "meeting after the guest link")
+    }
+
+    /// Long press a tile: "Ghim" shows that person large; "Bỏ ghim" back.
+    private func pinTile() {
+        let tile = app.otherElements.matching(identifier: "Hình người tham gia").firstMatch
+        expect(tile, "a colleague's tile")
+        tile.press(forDuration: 1.2)
+        tap(menuItem("Ghim"), "Ghim")
+        let pinned = app.otherElements.matching(NSPredicate(format: "identifier == %@ AND value CONTAINS %@", "Hình người tham gia", "đã ghim")).firstMatch
+        expect(pinned, "pinned tile")
+        check("pinned")
+        pinned.press(forDuration: 1.2)
+        tap(menuItem("Bỏ ghim"), "Bỏ ghim")
+        expectGone(pinned, "pin removed")
+        check("unpinned")
+    }
+
+    /// The host's people list: the mute-all confirmation (cancelled), and a
+    /// co-host taken back and given again (simulated).
+    private func moderation() {
+        tap(app.buttons["Người tham gia"].firstMatch, "Người tham gia")
+        let people = app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Người tham gia")).firstMatch
+        expect(people, "people sheet")
+        expect(staticText(containing: "Đồng chủ trì"), "co-host badge")
+        expect(staticText(containing: "Chủ trì"), "host badge")
+        tap(people.buttons["Tắt mic tất cả…"].firstMatch, "Tắt mic tất cả…")
+        expect(app.alerts.firstMatch, "mute-all confirmation")
+        check("mute-all confirmation")
+        tap(app.alerts.buttons["Hủy"].firstMatch, "Hủy (mute all)")
+        tap(app.staticTexts["Trần Thị Bình"].firstMatch, "Trần Thị Bình")
+        tap(app.buttons["Thu hồi quyền đồng chủ trì"].firstMatch, "Thu hồi quyền đồng chủ trì")
+        // The badge goes (Trần Thị Bình was the only co-host).
+        expectGone(staticText(containing: "Đồng chủ trì"), "co-host taken back")
+        check("co-host taken back")
+        tap(app.staticTexts["Trần Thị Bình"].firstMatch, "Trần Thị Bình")
+        expect(app.buttons["Mời ra"], "remove offered")
+        tap(app.buttons["Giao quyền đồng chủ trì"].firstMatch, "Giao quyền đồng chủ trì")
+        expect(staticText(containing: "Đồng chủ trì"), "co-host given")
+        check("co-host given")
+        tap(people.buttons["Đóng"].firstMatch, "Đóng (people)")
+        expectGone(people, "people sheet")
+    }
+
+    /// The shared screen full screen: turned sideways and back, closed.
+    private func screenViewer() {
+        tap(app.buttons["Xem toàn màn hình"].firstMatch, "Xem toàn màn hình")
+        expect(app.buttons["Xoay màn hình"], "screen viewer")
+        expect(staticText(containing: "đang chia sẻ màn hình"), "sharer's name in the viewer")
+        check("screen viewer")
+        tap(app.buttons["Xoay màn hình"].firstMatch, "Xoay màn hình")
+        pause(1.5)
+        check("screen viewer landscape")
+        tap(app.buttons["Xoay màn hình"].firstMatch, "Xoay màn hình back")
+        pause(1.5)
+        tap(app.buttons["Đóng"].firstMatch, "Đóng (screen viewer)")
+        expectGone(app.buttons["Xoay màn hình"], "screen viewer")
+        expect(app.buttons["Rời họp"], "meeting after the viewer")
+        check("screen viewer closed")
     }
 
     private func openMore() {
@@ -740,6 +948,12 @@ final class OnlineMeetingTests: XCTestCase {
 
     private func staticText(containing text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Any element whose label contains the text (notes over the meeting,
+    /// SwiftUI rows read as one element).
+    private func anyText(containing text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
     /// The element once it is on screen: scrolls down up to `swipes` times,

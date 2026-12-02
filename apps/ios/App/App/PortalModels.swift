@@ -204,6 +204,10 @@ struct MeetingBookingDetails: Codable, Identifiable {
     /// The organiser and invited people may invite more until the online
     /// meeting ends; nil on older servers (no "Mời thêm người").
     var canInvite: Bool? = nil
+    /// Online meetings: who joined and for how long ("Điểm danh"); nil on
+    /// older servers (which also have no guest links: "Mời khách ngoài công ty"
+    /// shows only when this field is present).
+    var attendance: [MeetingAttendanceEntry]? = nil
 
     /// Same names as on `MeetingBooking`; details are fetched one at a time.
     var startDate: Date? { VietnamTime.date(fromISO8601: startsAt) }
@@ -211,7 +215,7 @@ struct MeetingBookingDetails: Codable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, roomId, startsAt, endsAt, title, attendeeCount, status, room, employee, participants
-        case isLimitedViewer, endedAt, minutesStatus, shareUrl, canInvite
+        case isLimitedViewer, endedAt, minutesStatus, shareUrl, canInvite, attendance
     }
 }
 
@@ -235,6 +239,7 @@ extension MeetingBookingDetails {
         minutesStatus = try values.decodeIfPresent(String.self, forKey: .minutesStatus)
         shareUrl = (try? values.decodeIfPresent(String.self, forKey: .shareUrl)) ?? nil
         canInvite = (try? values.decodeIfPresent(Bool.self, forKey: .canInvite)) ?? nil
+        attendance = (try? values.decodeIfPresent([MeetingAttendanceEntry].self, forKey: .attendance)) ?? nil
     }
 }
 

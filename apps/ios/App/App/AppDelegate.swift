@@ -124,6 +124,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         return container
     }
 
+    /// Portrait on iPhone as always; only the shared-screen viewer of an
+    /// online meeting turns landscape (`MeetingOrientation`). iPad keeps
+    /// every orientation.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        MeetingOrientation.mask
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -695,6 +702,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // UI tests: the room cards with a made-up online meeting running now.
         if ProcessInfo.processInfo.arguments.contains("-UITestRoomCardPreview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { OnlineMeetingLauncher.presentRoomCardPreviewForUITests() }
+        }
+        // UI tests: "Điểm danh" and "Mời khách ngoài công ty" with made-up data.
+        if ProcessInfo.processInfo.arguments.contains("-UITestAttendancePreview") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { OnlineMeetingLauncher.presentAttendancePreviewForUITests() }
         }
         #endif
     }
