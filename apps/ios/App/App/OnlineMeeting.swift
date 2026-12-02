@@ -4672,8 +4672,8 @@ private final class MeetingPeopleSheet: UITableViewController {
         tableView.reconfigureRows(at: changed)
     }
 
+    private func applyTitle() {
         let text = "Người tham gia (\(rows.count))"
-        let text = "Người tham gia ((rows.count))"
         if title != text { title = text }
         let item: UIBarButtonItem? = canModerate ? muteAllItem : nil
         if navigationItem.rightBarButtonItem !== item { navigationItem.rightBarButtonItem = item }
