@@ -693,7 +693,15 @@ final class OnlineMeetingTests: XCTestCase {
         expect(app.buttons["Rời khỏi cuộc họp"], "leave only")
         expect(app.buttons["Kết thúc cho mọi người"], "end for everyone")
         check("leave options")
-        tap(app.buttons["Hủy"].firstMatch, "Hủy (leave options)")
+        // iOS 26+ shows the choices as a menu without "Hủy": tap beside it.
+        let cancel = app.buttons["Hủy"].firstMatch
+        if cancel.waitForExistence(timeout: 2) {
+            tap(cancel, "Hủy (leave options)")
+        } else {
+            print("MEETING: closing the leave options by tapping beside them")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            pause(1.5)
+        }
         expectGone(app.buttons["Kết thúc cho mọi người"], "leave options")
         expect(app.buttons["Rời họp"], "still in the meeting")
     }
