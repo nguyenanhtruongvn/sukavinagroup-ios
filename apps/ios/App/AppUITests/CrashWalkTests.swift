@@ -21,7 +21,9 @@ final class CrashWalkTests: XCTestCase {
         "Gửi lời mời",
         // A real guest link is created on the server (tapped only in the
         // made-up previews below); moderation and reconnecting change things.
-        "Mời khách ngoài công ty", "Kết thúc cho mọi người", "Cho vào", "Từ chối",
+        // (The lobby's "Cho vào" / "Từ chối" only exist inside a meeting, which
+        // the signed-in walk never joins; "Từ chối" is also a request filter.)
+        "Mời khách ngoài công ty", "Kết thúc cho mọi người",
         "Giao quyền đồng chủ trì", "Thu hồi quyền đồng chủ trì", "Kết nối lại",
     ]
 
