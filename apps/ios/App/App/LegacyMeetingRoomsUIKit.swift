@@ -202,7 +202,7 @@ private enum LegacyMeetingUI {
             let image = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .regular)))
             image.tintColor = .secondaryLabel
             stack.addArrangedSubview(image)
-            stack.setCustomSpacing(26, after: image)
+            stack.setCustomSpacing(18, after: image)
         } else {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
@@ -219,7 +219,7 @@ private enum LegacyMeetingUI {
         if let message {
             let messageLabel = UILabel()
             messageLabel.text = message
-            messageLabel.font = .preferredFont(forTextStyle: .body)
+            messageLabel.font = .preferredFont(forTextStyle: .title3)
             messageLabel.adjustsFontForContentSizeCategory = true
             messageLabel.textColor = .secondaryLabel
             messageLabel.numberOfLines = 0
@@ -232,14 +232,14 @@ private enum LegacyMeetingUI {
             configuration.title = action.0
             configuration.baseBackgroundColor = UIColor(AppTheme.red)
             configuration.cornerStyle = .capsule
-            configuration.buttonSize = .medium
+            configuration.buttonSize = .small
             stack.addArrangedSubview(UIButton(configuration: configuration, primaryAction: action.1))
         }
         let container = UIView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
         // Loading 60 pt below the header; the others where iOS 18+ draws them.
-        let side: CGFloat = symbol == nil ? 32 : 52
+        let side: CGFloat = symbol == nil ? 32 : 56
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: container.topAnchor, constant: symbol == nil ? 60 : 86),
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: side),
