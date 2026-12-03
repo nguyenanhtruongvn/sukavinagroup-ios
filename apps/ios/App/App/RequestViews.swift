@@ -1835,6 +1835,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         view.backgroundColor = .systemGroupedBackground
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Hủy", style: .plain, target: self, action: #selector(close))
         configureControls()
+        #if DEBUG
+        if template == nil, let previewKind = RequestFormPreview.kind { kind = previewKind }
+        #endif
         if template == nil { applyScheduleDefaults(for: kind) }
         configureLayout()
         rebuildForm()
@@ -2202,7 +2205,14 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     /// can be edited manually; a recorded clock remains evidence, not a
     /// value that a request form can accidentally overwrite.
     private func loadAttendanceForSelectedDay() {
-        guard kind == .attendance, let token else { return }
+        guard kind == .attendance else { return }
+        #if DEBUG
+        if let preview = RequestFormPreview.attendance {
+            applyAttendance(preview, selectedKey: VietnamTime.dayKey.string(from: attendanceDatePicker.date), keepTimes: false)
+            return
+        }
+        #endif
+        guard let token else { return }
         let month = VietnamTime.monthKey.string(from: attendanceDatePicker.date)
         let selectedKey = VietnamTime.dayKey.string(from: attendanceDatePicker.date)
         Task { @MainActor [weak self] in
@@ -3403,7 +3413,18 @@ struct RequestComposer: View {
                 }
             }
             .task(id: kind.rawValue + String(attendanceDate.timeIntervalSince1970)) {
-                guard kind == .attendance, let token = session.token else { return }
+                guard kind == .attendance else { return }
+                #if DEBUG
+                if let preview = RequestFormPreview.attendance {
+                    let previewKey = VietnamTime.dayKey.string(from: attendanceDate)
+                    attendanceDay = preview.days.first { $0.date == previewKey }
+                    from = attendanceDay?.checkIn.flatMap(VietnamTime.date(fromISO8601:))
+                        ?? scheduledAttendanceTime(preview.startTime, on: attendanceDate, fallbackHour: 7, fallbackMinute: 30)
+                    to = scheduledAttendanceTime(preview.endTime, on: attendanceDate, fallbackHour: 16, fallbackMinute: 30)
+                    return
+                }
+                #endif
+                guard let token = session.token else { return }
                 let month = VietnamTime.monthKey.string(from: attendanceDate)
                 let selectedKey = VietnamTime.dayKey.string(from: attendanceDate)
                 // A resubmitted request keeps its own times for this first
@@ -3440,7 +3461,13 @@ struct RequestComposer: View {
                         .foregroundStyle(AppTheme.muted)
                 }
             }
-            .onAppear { if initialInput == nil { initialInput = currentInput } }
+            .onAppear {
+                if initialInput == nil { initialInput = currentInput }
+                #if DEBUG
+                // Screenshots: the preview type, as if tapped.
+                if template == nil, let previewKind = RequestFormPreview.kind, kind != previewKind { kind = previewKind }
+                #endif
+            }
             .interactiveDismissDisabled(hasUnsavedInput || isSubmitting)
             .safeAreaInset(edge: .bottom) {
                 // Match the meeting-booking confirmation footer: validation
@@ -3686,3 +3713,103 @@ struct RequestComposer: View {
         )
     }
 }
+
+#if DEBUG
+// MARK: - Request form screenshots (DEBUG only)
+
+/// Screenshots of "Tạo đơn mới" for every request type on iOS 16, 17 and 27
+/// (.github/workflows/ios-request-forms.yml). Launch argument
+/// `-UITestRequestFormPreview <kind>` opens the form as the app does, with
+/// that type chosen and made-up attendance (no sign-in, no network). The CI
+/// job and the app take turns through marker files in Documents/form-shot:
+/// the app writes `ready-N` when page N is on screen, the job takes the
+/// screenshot and writes `next-N`, the app scrolls one page; `done` at the
+/// end. Nothing is ever sent: the submit callback refuses.
+@MainActor
+enum RequestFormPreview {
+    /// The type the form opens with (as if tapped), nil outside the preview.
+    static var kind: EmployeeRequestKind?
+    /// Made-up attendance for "Xác nhận giờ công": checked in, no check-out.
+    static var attendance: AttendanceMonth?
+
+    static func present(kindName: String, session: SessionStore, presenter: UIViewController) {
+        guard let chosen = EmployeeRequestKind(rawValue: kindName) else { return }
+        kind = chosen
+        attendance = madeUpAttendance()
+        let composer = PlatformRequestComposer(template: nil) { _, _, _, _, _, _, _, _, _, _, _ in
+            "Bản xem trước: đơn không được gửi."
+        }
+        let host = UIHostingController(rootView: composer.sessionEnvironment(session))
+        presenter.present(host, animated: false)
+        runShots(in: host)
+    }
+
+    private static func madeUpAttendance() -> AttendanceMonth? {
+        let now = Date()
+        let day = VietnamTime.dayKey.string(from: now)
+        let month = VietnamTime.monthKey.string(from: now)
+        let json = """
+        {"month":"\(month)","startTime":"07:30","endTime":"16:30","days":[
+          {"date":"\(day)","checkIn":"\(day)T07:28:00+07:00","checkOut":null,"punchCount":1,"startTime":"07:30","endTime":"16:30"}
+        ]}
+        """
+        return try? JSONDecoder().decode(AttendanceMonth.self, from: Data(json.utf8))
+    }
+
+    private static var markers: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("form-shot")
+    }
+
+    private static func mark(_ name: String) {
+        guard let markers else { return }
+        FileManager.default.createFile(atPath: markers.appendingPathComponent(name).path, contents: Data())
+    }
+
+    private static func exists(_ name: String) -> Bool {
+        guard let markers else { return false }
+        return FileManager.default.fileExists(atPath: markers.appendingPathComponent(name).path)
+    }
+
+    /// The form's own vertical scroll view: the largest one on screen.
+    private static func formScrollView(in view: UIView) -> UIScrollView? {
+        var best: UIScrollView?
+        var stack = [view]
+        while let next = stack.popLast() {
+            if let scroll = next as? UIScrollView, !(scroll is UITextView), scroll.isScrollEnabled, !scroll.isHidden {
+                let area = scroll.bounds.width * scroll.bounds.height
+                if area > (best.map { $0.bounds.width * $0.bounds.height } ?? 0) { best = scroll }
+            }
+            stack.append(contentsOf: next.subviews)
+        }
+        return best
+    }
+
+    private static func runShots(in host: UIViewController) {
+        guard let markers else { return }
+        try? FileManager.default.removeItem(at: markers)
+        try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        Task { @MainActor in
+            // The sheet slides up and the form lays out.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            for page in 0..<10 {
+                host.view.window?.endEditing(true)
+                mark("ready-\(page)")
+                var waited = 0
+                while !exists("next-\(page)") && waited < 400 {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    waited += 1
+                }
+                guard let scroll = formScrollView(in: host.view) else { break }
+                let top = -scroll.adjustedContentInset.top
+                let bottom = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                if scroll.contentOffset.y >= bottom - 2 { break }
+                let step = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                let target = min(scroll.contentOffset.y + max(120, step * 0.8), bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }
+            mark("done")
+        }
+    }
+}
+#endif
