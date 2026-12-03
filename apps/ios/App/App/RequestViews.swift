@@ -4316,22 +4316,23 @@ enum RequestFormPreview {
         return try? JSONDecoder().decode(AttendanceMonth.self, from: Data(json.utf8))
     }
 
-    private static var markers: URL? {
+    static var markers: URL? {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("form-shot")
     }
 
-    private static func mark(_ name: String) {
+    static func mark(_ name: String) {
         guard let markers else { return }
         FileManager.default.createFile(atPath: markers.appendingPathComponent(name).path, contents: Data())
     }
 
-    private static func exists(_ name: String) -> Bool {
+    static func exists(_ name: String) -> Bool {
         guard let markers else { return false }
         return FileManager.default.fileExists(atPath: markers.appendingPathComponent(name).path)
     }
 
     /// The form's own vertical scroll view: the largest one on screen.
-    private static func formScrollView(in view: UIView) -> UIScrollView? {
+    /// Also used by MeetingBookingPreview (same markers and handshake).
+    static func formScrollView(in view: UIView) -> UIScrollView? {
         var best: UIScrollView?
         var stack = [view]
         while let next = stack.popLast() {

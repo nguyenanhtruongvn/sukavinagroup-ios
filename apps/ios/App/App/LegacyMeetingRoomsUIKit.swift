@@ -1580,6 +1580,19 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
             self?.invitees = value
             self?.renderInvitees()
         }
+        #if DEBUG
+        // Screenshots (MeetingBookingPreview): made-up input, refused submit.
+        if MeetingBookingPreview.isActive {
+            if let seed = MeetingBookingPreview.seed {
+                titleField.text = seed.title
+                selected = seed.selected
+                selectedDepartments = seed.departments
+                peopleField.text = seed.query
+                departmentField.text = seed.departmentQuery
+            }
+            MeetingBookingPreview.submit = { [weak self] in self?.submit() }
+        }
+        #endif
         render()
         Task { [weak self] in
             guard let self else { return }
@@ -3388,3 +3401,183 @@ enum LegacyEmptyState {
         return stack
     }
 }
+
+#if DEBUG
+// MARK: - Booking form screenshots (DEBUG only)
+
+/// Screenshots of the "đặt phòng họp" form for a room and for "Họp trực
+/// tuyến" on iOS 16, 17 and 27 (.github/workflows/ios-request-forms.yml,
+/// screens: booking). Launch argument `-UITestMeetingBookingPreview <kind>`
+/// opens the form as the app does (the SwiftUI sheet on iOS 18+, the UIKit
+/// controller in its sheet navigation on 16/17), with made-up rooms and
+/// invitees: no sign-in, no network. Kinds:
+/// - `office`, `online`: the empty form, page by page, then "Xác nhận đặt
+///   phòng" once: `SessionStore.createMeeting` refuses in the preview and
+///   writes what it would have sent to Documents/form-shot/payload.json;
+/// - `office-invite`, `online-invite`: content, people and departments
+///   filled in (the room one over capacity, so its warning shows);
+/// - `office-pickers`: the Ngày họp, Bắt đầu and Thời lượng popovers.
+/// Same marker-file handshake as `RequestFormPreview`.
+@MainActor
+enum MeetingBookingPreview {
+    struct Seed {
+        var title = ""
+        var selected = Set<String>()
+        var departments = Set<String>()
+        var query = ""
+        var departmentQuery = ""
+    }
+
+    /// True while the preview runs: no network, nothing booked.
+    static var isActive = false
+    /// What the form opens with (as if typed and tapped).
+    static var seed: Seed?
+    /// The form's own confirm action, set by the form in the preview.
+    static var submit: (() -> Void)?
+
+    static func present(kindName: String, session: SessionStore, presenter: UIViewController) {
+        let parts = kindName.split(separator: "-").map(String.init)
+        guard let place = parts.first, ["office", "online"].contains(place) else { return }
+        let extra = parts.count > 1 ? parts[1] : ""
+        let online = place == "online"
+        func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T? {
+            try? JSONDecoder().decode(type, from: Data(json.utf8))
+        }
+        // The room's capacity is small so the invite case goes over it.
+        let roomJSON = online
+            ? #"{"id":"preview-online","name":"Họp trực tuyến","location":"","imageUrl":"","capacity":50,"equipment":[],"active":true,"online":true}"#
+            : #"{"id":"preview-office","name":"Phòng họp tầng 2","location":"Trụ sở chính","imageUrl":"","capacity":6,"equipment":["Tivi"],"active":true,"online":false}"#
+        guard let room = decode(MeetingRoom.self, roomJSON) else { return }
+        let people: [(String, String, String)] = [
+            ("Nguyễn Văn An", "NV001", "Kinh doanh"),
+            ("Trần Thị Bình", "NV002", "Kinh doanh"),
+            ("Lê Hoàng Cường", "NV003", "Kinh doanh"),
+            ("Phạm Thu Dung", "NV004", "Kinh doanh"),
+            ("Hoàng Minh Đức", "NV005", "Kinh doanh"),
+            ("Vũ Thị Hà", "NV006", "Kinh doanh"),
+            ("Đặng Quốc Huy", "NV007", "Kinh doanh"),
+            ("Bùi Thanh Lan", "NV008", "Hành chính - Nhân sự"),
+            ("Trần Văn Long", "NV009", "Hành chính - Nhân sự"),
+            ("Ngô Thị Mai", "NV010", "Kỹ thuật"),
+            ("Trần Đức Nam", "NV011", "Kỹ thuật"),
+        ]
+        let invitees = people.enumerated().map { index, person in
+            MeetingInvitee(id: "preview-\(index + 1)", fullName: person.0, employeeCode: person.1, department: person.2)
+        }
+        isActive = true
+        session.meetings.invitees = invitees
+        switch extra {
+        case "invite" where online:
+            seed = Seed(selected: ["preview-2", "preview-8"], query: "Trần")
+        case "invite":
+            seed = Seed(
+                title: "Giao ban tuần",
+                selected: Set(invitees.prefix(6).map(\.id)),
+                departments: ["Kinh doanh"],
+                departmentQuery: "K"
+            )
+        default:
+            seed = nil
+        }
+        // Tomorrow: the start cannot slip into the past while shooting.
+        let calendar = MeetingPresentation.calendar
+        let day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date())) ?? Date()
+        if #available(iOS 18.0, *) {
+            let host = UIHostingController(rootView: AnyView(MeetingBookingSheet(room: room, day: day).sessionEnvironment(session)))
+            host.modalPresentationStyle = .pageSheet
+            presenter.present(host, animated: false)
+        } else {
+            LegacyMeetingUI.presentBooking(session: session, room: room, day: day, from: presenter)
+        }
+        runShots(presenter: presenter, extra: extra)
+    }
+
+    /// `SessionStore.createMeeting` in the preview: nothing is sent; the body
+    /// it would send is written to form-shot/payload.json for the job's log.
+    static func refuse(room: MeetingRoom, title: String, start: Date, duration: Int, participants: [String]) -> String {
+        let minutes = OnlineMeetingTime.bookedMinutes(online: room.online, chosen: duration)
+        let body = CreateMeetingBookingBody(
+            roomId: room.id,
+            startsAt: VietnamTime.iso8601String(from: start),
+            endsAt: VietnamTime.iso8601String(from: start.addingTimeInterval(Double(minutes) * 60)),
+            title: title,
+            attendeeCount: participants.count + 1,
+            participantIds: participants.sorted()
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if let data = try? encoder.encode(body), let markers = RequestFormPreview.markers {
+            try? data.write(to: markers.appendingPathComponent("payload.json"))
+        }
+        return "Bản xem trước: không đặt phòng."
+    }
+
+    private static var page = 0
+
+    /// Marks page N ready and waits for the job's screenshot.
+    private static func shoot(_ host: UIViewController) async {
+        host.view.window?.endEditing(true)
+        RequestFormPreview.mark("ready-\(page)")
+        var waited = 0
+        while !RequestFormPreview.exists("next-\(page)") && waited < 400 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            waited += 1
+        }
+        page += 1
+    }
+
+    private static func control(labelled label: String, in view: UIView) -> DatePopoverControl? {
+        if let control = view as? DatePopoverControl, control.accessibilityLabel == label { return control }
+        for subview in view.subviews {
+            if let found = control(labelled: label, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func runShots(presenter: UIViewController, extra: String) {
+        guard let markers = RequestFormPreview.markers else { return }
+        try? FileManager.default.removeItem(at: markers)
+        try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        page = 0
+        Task { @MainActor in
+            // The sheet slides up, the form lays out, the invitees load.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let host = presenter.presentedViewController else {
+                RequestFormPreview.mark("done")
+                return
+            }
+            if extra == "pickers" {
+                await shoot(host)
+                for label in ["Ngày họp", "Bắt đầu", "Thời lượng"] {
+                    guard let field = control(labelled: label, in: host.view) else { continue }
+                    field.sendActions(for: .touchUpInside)
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await shoot(host)
+                    host.presentedViewController?.dismiss(animated: false)
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                }
+                RequestFormPreview.mark("done")
+                return
+            }
+            for _ in 0..<10 {
+                await shoot(host)
+                guard let scroll = RequestFormPreview.formScrollView(in: host.view) else { break }
+                let top = -scroll.adjustedContentInset.top
+                let bottom = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                if scroll.contentOffset.y >= bottom - 2 { break }
+                let step = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                let target = min(scroll.contentOffset.y + max(120, step * 0.8), bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }
+            if extra.isEmpty, let submit {
+                // "Xác nhận đặt phòng": refused, the alert shows the refusal.
+                submit()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                await shoot(host)
+            }
+            RequestFormPreview.mark("done")
+        }
+    }
+}
+#endif

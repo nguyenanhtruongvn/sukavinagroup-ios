@@ -1,4 +1,4 @@
-name: Ảnh đơn từ iOS 16, 17, 27
+name: Ảnh đơn từ và đặt phòng iOS 16, 17, 27
 
 # Screenshots of "Tạo đơn mới" for every request type (Xin nghỉ, Công tác,
 # Đi trễ, Về sớm, Làm thêm giờ, Làm chủ nhật, Ra cổng, Xác nhận giờ công) on
@@ -11,9 +11,22 @@ name: Ảnh đơn từ iOS 16, 17, 27
 # iOS 16 and 17 show the UIKit form, iOS 27 the SwiftUI one. The app is the
 # Xcode 27 build on every version, as in the other iOS workflows. The
 # screenshots hold made-up data only and are kept for 1 day.
+#
+# screens: booking shoots the meeting booking form instead ("đặt phòng
+# họp", a room and "Họp trực tuyến"): launch argument
+# -UITestMeetingBookingPreview <kind> (MeetingBookingPreview in
+# LegacyMeetingRoomsUIKit.swift), same markers. The office and online kinds
+# end with "Xác nhận đặt phòng", which the preview refuses; what would have
+# been sent is printed here (payload.json, made-up data).
 
 on:
   workflow_dispatch:
+    inputs:
+      screens:
+        description: 'forms = Tạo đơn mới, booking = đặt phòng họp'
+        type: choice
+        options: [forms, booking]
+        default: forms
   push:
     branches: [request-form-shots]
     paths:
@@ -24,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-request-forms-${{ github.ref }}
+  group: ios-request-forms-${{ github.ref }}-${{ inputs.screens || 'forms' }}
   cancel-in-progress: true
 
 jobs:
@@ -62,7 +75,7 @@ jobs:
           retention-days: 1
 
   shots:
-    name: Request forms iOS ${{ matrix.ios }}
+    name: ${{ inputs.screens == 'booking' && 'Meeting booking' || 'Request forms' }} iOS ${{ matrix.ios }}
     needs: app
     runs-on: ${{ matrix.runner }}
     # iOS 16 and 17 download their simulator runtime first.
@@ -104,15 +117,22 @@ jobs:
           MARKS="$DATA/Documents/form-shot"
           FAILED=0
           N=0
-          # The order of the form's type grid.
-          for KIND in leave business late early overtime sunday gate attendance; do
+          if [ "${{ inputs.screens }}" = "booking" ]; then
+            ARG=-UITestMeetingBookingPreview
+            KINDS="office online office-invite online-invite office-pickers"
+          else
+            ARG=-UITestRequestFormPreview
+            # The order of the form's type grid.
+            KINDS="leave business late early overtime sunday gate attendance"
+          fi
+          for KIND in $KINDS; do
             N=$((N + 1))
             xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
             rm -rf "$MARKS"
             # As on employees' phones: Vietnamese and Vietnam time (the
             # runner is English and UTC; UIKit date pickers follow the phone).
             SIMCTL_CHILD_TZ=Asia/Ho_Chi_Minh xcrun simctl launch "$UDID" "$BUNDLE" \
-              -AppleLanguages "(vi)" -AppleLocale vi_VN -UITestRequestFormPreview "$KIND" > /dev/null
+              -AppleLanguages "(vi)" -AppleLocale vi_VN "$ARG" "$KIND" > /dev/null
             PAGE=0
             while :; do
               WAITED=0
@@ -133,6 +153,12 @@ jobs:
               fi
             done
             echo "FORMS: iOS ${{ matrix.ios }} $KIND: $PAGE screenshot(s)"
+            # Booking: what "Xác nhận đặt phòng" would have sent (refused).
+            if [ -e "$MARKS/payload.json" ]; then
+              echo "FORMS: iOS ${{ matrix.ios }} $KIND would send:"
+              cat "$MARKS/payload.json"; echo
+              cp "$MARKS/payload.json" "shots/ios${{ matrix.ios }}-$N-$KIND-payload.json"
+            fi
           done
           if ! bash "$SIM" crashes "$BEFORE"; then
             echo "::error::The app crashed on iOS ${{ matrix.ios }}."
@@ -146,7 +172,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           # Made-up data only (no sign-in, no server).
-          name: request-forms-ios${{ matrix.ios }}
-          path: shots/*.png
+          name: ${{ inputs.screens == 'booking' && 'meeting-booking' || 'request-forms' }}-ios${{ matrix.ios }}
+          path: shots/*
           retention-days: 1
           if-no-files-found: ignore
