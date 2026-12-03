@@ -109,7 +109,10 @@ jobs:
             N=$((N + 1))
             xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
             rm -rf "$MARKS"
-            xcrun simctl launch "$UDID" "$BUNDLE" -UITestRequestFormPreview "$KIND" > /dev/null
+            # As on employees' phones: Vietnamese and Vietnam time (the
+            # runner is English and UTC; UIKit date pickers follow the phone).
+            SIMCTL_CHILD_TZ=Asia/Ho_Chi_Minh xcrun simctl launch "$UDID" "$BUNDLE" \
+              -AppleLanguages "(vi)" -AppleLocale vi_VN -UITestRequestFormPreview "$KIND" > /dev/null
             PAGE=0
             while :; do
               WAITED=0
