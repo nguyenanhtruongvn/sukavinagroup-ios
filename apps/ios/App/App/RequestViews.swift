@@ -1649,12 +1649,149 @@ struct PlatformRequestComposer: View {
     }
 }
 
-// MARK: - iOS 17 meal toggle
+// MARK: - iOS 16/17 form style
 
-/// "Cơm trưa" / "Cơm chiều" on iOS 17: a `.custom` UIButton (no
+/// The look of the iOS 18+ composer for the iOS 16/17 UIKit form: `AppTheme`'s
+/// colours (the same values, as UIColors, so light and dark mode match) and
+/// Dynamic Type fonts.
+@MainActor
+private enum LegacyRequestStyle {
+    /// `AppTheme.ink`: the grey the sections sit on.
+    static let background = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+            : UIColor(red: 0.906, green: 0.914, blue: 0.929, alpha: 1)
+    }
+    /// `AppTheme.card`: tiles, fields and cards.
+    static let card = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.12, green: 0.12, blue: 0.15, alpha: 1) : .white
+    }
+    /// `AppTheme.muted`: captions and chevrons.
+    static let muted = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.66, green: 0.65, blue: 0.68, alpha: 1)
+            : UIColor(red: 0.36, green: 0.35, blue: 0.38, alpha: 1)
+    }
+    /// `AppTheme.fieldBorder`.
+    static let fieldBorder = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.08)
+            : UIColor(red: 0.63, green: 0.66, blue: 0.71, alpha: 0.42)
+    }
+    /// `AppTheme.red`.
+    static let red = UIColor(red: 0.91, green: 0.12, blue: 0.16, alpha: 1)
+
+    static func font(_ style: UIFont.TextStyle, _ weight: UIFont.Weight = .regular) -> UIFont {
+        let font = UIFont.preferredFont(forTextStyle: style)
+        return weight == .regular ? font : font.requestWeight(weight)
+    }
+
+    /// Digits of one width (times, durations), scaled with Dynamic Type.
+    static func digits(_ style: UIFont.TextStyle, _ weight: UIFont.Weight = .regular) -> UIFont {
+        let size = UIFont.preferredFont(
+            forTextStyle: style, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
+        ).pointSize
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: .monospacedDigitSystemFont(ofSize: size, weight: weight))
+    }
+
+    static func label(_ text: String?, _ font: UIFont, color: UIColor, lines: Int = 0) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.font = font
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = color
+        label.numberOfLines = lines
+        return label
+    }
+
+    static func symbol(_ name: String, _ style: UIFont.TextStyle, weight: UIImage.SymbolWeight, color: UIColor) -> UIImageView {
+        let configuration = UIImage.SymbolConfiguration(textStyle: style).applying(UIImage.SymbolConfiguration(weight: weight))
+        let image = UIImageView(image: UIImage(systemName: name, withConfiguration: configuration))
+        image.tintColor = color
+        image.contentMode = .center
+        image.adjustsImageSizeForAccessibilityContentSizeCategory = true
+        image.setContentHuggingPriority(.required, for: .horizontal)
+        image.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return image
+    }
+
+    /// A flexible gap in a horizontal stack.
+    static func spacer() -> UIView {
+        let view = UIView()
+        view.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        view.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+        return view
+    }
+
+    /// Text at most the default size (SwiftUI `dynamicTypeSize <= .large`).
+    static func isCompact(_ traits: UITraitCollection) -> Bool {
+        traits.preferredContentSizeCategory <= .large
+    }
+
+    /// `content` on a rounded card, its top at `insets.top`: like SwiftUI's
+    /// `frame(minHeight:alignment: .topLeading)`, a taller card (a minimum
+    /// height) leaves the room below the content.
+    static func makeCard(_ content: UIView, insets: NSDirectionalEdgeInsets, radius: CGFloat) -> UIView {
+        let card = UIView()
+        card.backgroundColor = Self.card as UIColor
+        card.layer.cornerRadius = radius
+        card.layer.cornerCurve = .continuous
+        pin(content, in: card, insets: insets)
+        return card
+    }
+
+    /// A card whose whole area opens `control` (a date popover, the
+    /// recipients): `control` fills it underneath and takes every tap; the
+    /// drawn face on top takes none and VoiceOver reads the control.
+    static func makeTappableCard(_ content: UIView, control: UIControl, insets: NSDirectionalEdgeInsets, radius: CGFloat) -> UIView {
+        let tile = UIView()
+        tile.layer.cornerRadius = radius
+        tile.layer.cornerCurve = .continuous
+        tile.clipsToBounds = true
+        control.translatesAutoresizingMaskIntoConstraints = false
+        tile.addSubview(control)
+        let face = makeCard(content, insets: insets, radius: 0)
+        face.isUserInteractionEnabled = false
+        face.accessibilityElementsHidden = true
+        face.translatesAutoresizingMaskIntoConstraints = false
+        tile.addSubview(face)
+        NSLayoutConstraint.activate([
+            control.topAnchor.constraint(equalTo: tile.topAnchor),
+            control.bottomAnchor.constraint(equalTo: tile.bottomAnchor),
+            control.leadingAnchor.constraint(equalTo: tile.leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: tile.trailingAnchor),
+            face.topAnchor.constraint(equalTo: tile.topAnchor),
+            face.bottomAnchor.constraint(equalTo: tile.bottomAnchor),
+            face.leadingAnchor.constraint(equalTo: tile.leadingAnchor),
+            face.trailingAnchor.constraint(equalTo: tile.trailingAnchor),
+        ])
+        return tile
+    }
+
+    private static func pin(_ content: UIView, in container: UIView, insets: NSDirectionalEdgeInsets) {
+        content.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(content)
+        let fit = content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -insets.bottom)
+        // Below a label's hugging (251): a minimum height leaves room under
+        // the content instead of stretching its labels.
+        fit.priority = UILayoutPriority(200)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: container.topAnchor, constant: insets.top),
+            content.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: insets.leading),
+            content.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -insets.trailing),
+            content.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -insets.bottom),
+            fit,
+        ])
+    }
+}
+
+// MARK: - iOS 16/17 meal toggle
+
+/// "Cơm trưa" / "Cơm chiều" on iOS 16/17: a `.custom` UIButton (no
 /// UIButton.Configuration). Configuration buttons animate every highlight
 /// and selection change, which faded the colour in; this one sets its
 /// colours directly in `isSelected` / `isHighlighted`, without animation.
+/// Drawn as the iOS 18+ `MealToggleButtonStyle`.
 private final class MealToggleButton: UIButton {
     override var isSelected: Bool {
         didSet { if isSelected != oldValue { render() } }
@@ -1685,8 +1822,8 @@ private final class MealToggleButton: UIButton {
 
     private func render() {
         UIView.performWithoutAnimation {
-            backgroundColor = isSelected ? UIColor.systemGreen.withAlphaComponent(0.14) : .secondarySystemBackground
-            layer.borderColor = (isSelected ? UIColor.systemGreen.withAlphaComponent(0.8) : UIColor.separator)
+            backgroundColor = isSelected ? UIColor.systemGreen.withAlphaComponent(0.14) : LegacyRequestStyle.card
+            layer.borderColor = (isSelected ? UIColor.systemGreen.withAlphaComponent(0.8) : LegacyRequestStyle.fieldBorder)
                 .resolvedColor(with: traitCollection).cgColor
             alpha = isHighlighted ? 0.6 : 1
             layoutIfNeeded()
@@ -1699,6 +1836,130 @@ private final class MealToggleButton: UIButton {
     }
 }
 
+// MARK: - iOS 16/17 date field
+
+/// A date, time, or date and time field of the iOS 16/17 form, drawn as the
+/// iOS 18+ `DatePopoverField`: the time, then the date ("07:30", "ngày 3
+/// thg 12, 2026"), each in the system's tertiary fill and each its own
+/// `DatePopoverControl` (Apple's wheels or calendar in a popover), in
+/// Vietnam time. It keeps and shows `date` exactly: `minuteInterval` only
+/// sets the wheels' step. (A UIDatePicker with a 5-minute interval showed a
+/// recorded 07:28 as 07:25.) Sends `.valueChanged` when the employee picks.
+private final class LegacyRequestDateField: UIControl {
+    var mode: UIDatePicker.Mode = .dateAndTime {
+        didSet {
+            timeBox.isHidden = mode == .date
+            dateBox.isHidden = mode == .time
+            render()
+        }
+    }
+    var minuteInterval = 1 {
+        didSet { timeControl.minuteInterval = minuteInterval }
+    }
+    var date = Date() {
+        didSet { render() }
+    }
+    /// What VoiceOver calls the field ("Bắt đầu"); its time is "Bắt đầu, giờ".
+    var fieldName = "" {
+        didSet { render() }
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            timeControl.isEnabled = isEnabled
+            dateControl.isEnabled = isEnabled
+            alpha = isEnabled ? 1 : 0.5
+        }
+    }
+
+    private let timeLabel = UILabel()
+    private let dateLabel = UILabel()
+    private let timeControl = DatePopoverControl()
+    private let dateControl = DatePopoverControl()
+    private lazy var timeBox = box(timeLabel, control: timeControl)
+    private lazy var dateBox = box(dateLabel, control: dateControl)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        timeControl.mode = .time
+        dateControl.mode = .date
+        timeControl.addTarget(self, action: #selector(picked(_:)), for: .valueChanged)
+        dateControl.addTarget(self, action: #selector(picked(_:)), for: .valueChanged)
+        let row = UIStackView(arrangedSubviews: [timeBox, dateBox])
+        row.axis = .horizontal
+        row.spacing = 6
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        render()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func box(_ label: UILabel, control: DatePopoverControl) -> UIView {
+        let box = UIView()
+        box.backgroundColor = .tertiarySystemFill
+        box.layer.cornerRadius = 8
+        box.layer.cornerCurve = .continuous
+        label.font = LegacyRequestStyle.digits(.body)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.7
+        label.isAccessibilityElement = false
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        control.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        box.addSubview(control)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 11),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -11),
+            control.topAnchor.constraint(equalTo: box.topAnchor),
+            control.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+            control.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+        ])
+        return box
+    }
+
+    private func render() {
+        let time = VietnamTime.clock.string(from: date)
+        let day = VietnamTime.mediumDate.string(from: date)
+        timeLabel.text = time
+        dateLabel.text = day
+        if timeControl.date != date { timeControl.date = date }
+        if dateControl.date != date { dateControl.date = date }
+        timeControl.accessibilityLabel = mode == .time ? fieldName : "\(fieldName), giờ"
+        timeControl.accessibilityValue = time
+        dateControl.accessibilityLabel = fieldName
+        dateControl.accessibilityValue = day
+    }
+
+    /// `.time` keeps the day, `.date` keeps the time (`DatePopoverControl`).
+    @objc private func picked(_ control: DatePopoverControl) {
+        guard control.date != date else { return }
+        date = control.date
+        sendActions(for: .valueChanged)
+    }
+}
+
+/// The iOS 18+ composer's text field: no border, white card, 14 pt inside.
+private final class LegacyInsetTextField: UITextField {
+    private let inset = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+    override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.inset(by: inset) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.inset(by: inset) }
+    override func placeholderRect(forBounds bounds: CGRect) -> CGRect { bounds.inset(by: inset) }
+}
 // MARK: - iOS 17 native request composer
 
 /// The iOS 17 form's scroll view: with `delaysContentTouches` off, controls
@@ -1731,6 +1992,10 @@ private struct LegacyRequestComposerUIKitView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UINavigationController, context: Context) {}
 }
 
+/// "Tạo đơn mới" on iOS 16/17, in UIKit, drawn as the iOS 18+ SwiftUI
+/// `RequestComposer`: the same sections on the grey background, tiles,
+/// date fields, cards and footer. Rules, defaults, validation and the sent
+/// fields are shared (`RequestFormRules`); only the controls are UIKit.
 @MainActor
 private final class LegacyRequestComposerController: UIViewController, UITextViewDelegate {
     private let token: String?
@@ -1742,37 +2007,56 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     private let submitRequest: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
     private let scrollView = LegacyFormScrollView()
     private let stack = UIStackView()
-    private let kindButton = UIButton(type: .system)
-    private let fromPicker = UIDatePicker()
-    private let toPicker = UIDatePicker()
-    private let dayPicker = UIDatePicker()
-    private let attendanceDatePicker = UIDatePicker()
-    private let attendanceStatusLabel = UILabel()
-    private let durationField = UITextField()
-    private let destinationField = UITextField()
-    private let distanceField = UITextField()
+    /// Bắt đầu / Kết thúc (Giờ vào / Giờ ra without attendance data), the
+    /// day of Đi trễ / Về sớm and the day of Xác nhận giờ công. Each keeps
+    /// the exact time it holds: what is sent is what is shown.
+    private let fromPicker = LegacyRequestDateField()
+    private let toPicker = LegacyRequestDateField()
+    private let dayPicker = LegacyRequestDateField()
+    private let attendanceDatePicker = LegacyRequestDateField()
+    /// Xác nhận giờ công: a missing Giờ vào / Giờ ra, chosen on its card.
+    private let checkInControl = DatePopoverControl()
+    private let checkOutControl = DatePopoverControl()
+    /// The Giờ vào / Giờ ra cards (or fields, before the attendance loads).
+    private let attendanceTimes = UIStackView()
+    private weak var checkInChosenLabel: UILabel?
+    private weak var checkOutChosenLabel: UILabel?
+    /// Đi trễ, Về sớm, Làm thêm giờ: minutes, chosen on Apple's time wheels
+    /// in `RequestFormRules.durationStep` steps (`DurationClock`).
+    private var durationMinutes = RequestFormRules.defaultDurationMinutes
+    private let durationControl = DatePopoverControl()
+    private let durationValueLabel = UILabel()
+    private let destinationField = LegacyInsetTextField()
+    private let distanceField = LegacyInsetTextField()
     private let expenseField = UITextField()
     private let lunchMealButton = MealToggleButton(title: "Cơm trưa")
     private let dinnerMealButton = MealToggleButton(title: "Cơm chiều")
-    private let transportButton = UIButton(type: .system)
-    private let recipientsButton = UIButton(type: .system)
+    private static let transports = [("personal_vehicle", "Xe cá nhân"), ("grab", "Grab"), ("company_vehicle", "Xe công ty")]
+    private let transportControl = UISegmentedControl(items: LegacyRequestComposerController.transports.map { $0.1 })
+    private var transport = "personal_vehicle"
+    /// SỐ KM, only for Xe cá nhân.
+    private weak var distanceSection: UIView?
+    /// The whole "Tạo đơn cho" row; VoiceOver reads "Tạo đơn cho", the people.
+    private let recipientsButton = UIButton(type: .custom)
+    private let recipientsValueLabel = UILabel()
     private let reasonView = UITextView()
+    private let reasonHolder = UIView()
     private let reasonPlaceholder = UILabel()
     private let bottomBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     private let submitButton = UIButton(type: .system)
+    private let warningView = UIView()
     private let validationLabel = UILabel()
+    /// Bắt đầu / Kết thúc rows: the label beside the field at the default
+    /// text sizes, above it at larger ones (as the iOS 18+ `dateRow`).
+    private var dateRows: [(row: UIStackView, spacer: UIView)] = []
     private var kind: EmployeeRequestKind
     private var selectedRecipientIDs = Set<String>()
-    /// The "Tạo đơn cho" card, hidden for someone who creates requests for
-    /// themself only.
+    /// The "Tạo đơn cho" section, hidden for someone who creates requests
+    /// for themself only.
     private weak var recipientsCardView: UIView?
-    /// "Gửi 1 đơn chung cho N người · …", under the recipients button.
+    /// "Gửi 1 đơn chung cho N người · …", under the recipients row.
     private lazy var groupNoteLabel: UILabel = {
-        let label = UILabel()
-        label.font = UIFont.preferredFont(forTextStyle: .caption1)
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = .secondaryLabel
-        label.numberOfLines = 0
+        let label = LegacyRequestStyle.label(nil, LegacyRequestStyle.font(.caption1), color: LegacyRequestStyle.muted)
         label.isHidden = true
         return label
     }()
@@ -1812,13 +2096,13 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
                 usesDuration: [.late, .early, .overtime].contains(template.kind)
             )
             reasonView.text = prefill.reason
-            if let minutes = prefill.durationMinutes { durationField.text = String(minutes) }
+            if let minutes = prefill.durationMinutes { durationMinutes = minutes }
             destinationField.text = template.businessDestination
             distanceField.text = template.businessDistanceKm.map(Self.numberText)
             expenseField.text = template.businessExpense.map(Self.numberText)
             lunchMeal = template.businessLunchMeal ?? false
             dinnerMeal = template.businessDinnerMeal ?? false
-            if let transport = template.businessTransport, !transport.isEmpty { transportButton.accessibilityIdentifier = transport }
+            if let transport = template.businessTransport, !transport.isEmpty { self.transport = transport }
         } else {
             let now = Date()
             fromPicker.date = now
@@ -1831,15 +2115,22 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = template == nil ? "Tạo đơn mới" : "Tạo lại đơn"
-        view.backgroundColor = .systemGroupedBackground
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Hủy", style: .plain, target: self, action: #selector(close))
+        // No title in the bar: the large heading is in the form (iOS 18+).
+        // A pushed screen's back button still names the form.
+        navigationItem.backButtonTitle = heading
+        view.backgroundColor = LegacyRequestStyle.background
+        // As the iOS 18+ composer (`.dynamicTypeSize(... .accessibility1)`).
+        view.maximumContentSizeCategory = .accessibilityMedium
+        let cancel = UIBarButtonItem(title: "Hủy", style: .plain, target: self, action: #selector(close))
+        cancel.tintColor = LegacyRequestStyle.muted
+        navigationItem.leftBarButtonItem = cancel
         configureControls()
         #if DEBUG
         if template == nil, let previewKind = RequestFormPreview.kind { kind = previewKind }
         #endif
         if template == nil { applyScheduleDefaults(for: kind) }
         configureLayout()
+        configureNavigationBar()
         rebuildForm()
         initialInput = currentInput
         // iOS 17 UIKit: restore the same protected, account-scoped directory
@@ -1870,54 +2161,108 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         }
     }
 
-    private func configureControls() {
-        [fromPicker, toPicker].forEach {
-            $0.datePickerMode = .dateAndTime
-            $0.minuteInterval = 5
-            $0.preferredDatePickerStyle = .compact
+    private var heading: String { template == nil ? "Tạo đơn mới" : "Tạo lại đơn" }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        refreshBorders()
+        if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updateDateRowAxes()
+            if kind == .attendance { renderAttendanceTimes() }
         }
+    }
+
+    /// The bar is clear over the grey background at the top, as on iOS 18+,
+    /// and the system's frosted bar once the form scrolls under it.
+    private func configureNavigationBar() {
+        let edge = UINavigationBarAppearance()
+        edge.configureWithTransparentBackground()
+        let standard = UINavigationBarAppearance()
+        standard.configureWithDefaultBackground()
+        navigationItem.scrollEdgeAppearance = edge
+        navigationItem.compactScrollEdgeAppearance = edge
+        navigationItem.standardAppearance = standard
+        navigationItem.compactAppearance = standard
+        setContentScrollView(scrollView, for: .top)
+    }
+
+    private func configureControls() {
+        fromPicker.fieldName = "Bắt đầu"
+        toPicker.fieldName = "Kết thúc"
         fromPicker.addAction(UIAction { [weak self] _ in self?.fromTimeDidChange() }, for: .valueChanged)
         toPicker.addAction(UIAction { [weak self] _ in self?.toTimeDidChange() }, for: .valueChanged)
+        dayPicker.mode = .date
+        dayPicker.fieldName = "Ngày xảy ra"
+        attendanceDatePicker.mode = .date
+        attendanceDatePicker.fieldName = "Ngày chấm công"
         [dayPicker, attendanceDatePicker].forEach { $0.addAction(UIAction { [weak self] _ in self?.scheduleEdited = true; self?.renderValidation() }, for: .valueChanged) }
-        dayPicker.datePickerMode = .date
-        dayPicker.preferredDatePickerStyle = .compact
-        attendanceDatePicker.datePickerMode = .date
-        attendanceDatePicker.preferredDatePickerStyle = .compact
         attendanceDatePicker.date = template?.from ?? Date()
         attendanceDatePicker.addAction(UIAction { [weak self] _ in self?.loadAttendanceForSelectedDay() }, for: .valueChanged)
-        attendanceStatusLabel.numberOfLines = 0
-        attendanceStatusLabel.font = .preferredFont(forTextStyle: .footnote)
-        attendanceStatusLabel.textColor = .secondaryLabel
-        kindButton.showsMenuAsPrimaryAction = true
-        kindButton.configuration = .tinted()
-        kindButton.menu = UIMenu(children: EmployeeRequestKind.allCases.map { item in
-            UIAction(title: item.title, image: UIImage(systemName: item.icon), state: item == kind ? .on : .off) { [weak self] _ in
-                self?.kind = item
-                self?.applyScheduleDefaults(for: item)
-                self?.rebuildForm()
-            }
-        })
-        recipientsButton.configuration = .gray()
-        recipientsButton.addTarget(self, action: #selector(showRecipients), for: .touchUpInside)
-        transportButton.configuration = .gray()
-        transportButton.showsMenuAsPrimaryAction = true
-        let currentTransport = transportButton.accessibilityIdentifier ?? "personal_vehicle"
-        setTransport(currentTransport)
 
-        [distanceField].forEach {
-            $0.keyboardType = .decimalPad
-            $0.borderStyle = .roundedRect
+        checkInControl.mode = .time
+        checkOutControl.mode = .time
+        checkInControl.accessibilityLabel = "Bổ sung giờ vào"
+        checkOutControl.accessibilityLabel = "Bổ sung giờ ra"
+        checkInControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.fromPicker.date = self.checkInControl.date
+            self.renderAttendanceChoices()
+            self.fromTimeDidChange()
+        }, for: .valueChanged)
+        checkOutControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.toPicker.date = self.checkOutControl.date
+            self.renderAttendanceChoices()
+            self.toTimeDidChange()
+        }, for: .valueChanged)
+        attendanceTimes.spacing = 10
+
+        // Thời lượng: Apple's time wheels read as a length ("01:30" is 1 giờ
+        // 30 phút), as on iOS 18+.
+        let calendar = VietnamTime.calendar
+        durationControl.minuteInterval = RequestFormRules.durationStep
+        durationControl.minimumDate = DurationClock.date(forMinutes: RequestFormRules.durationRange.lowerBound, calendar: calendar)
+        durationControl.maximumDate = DurationClock.date(forMinutes: RequestFormRules.durationRange.upperBound, calendar: calendar)
+        durationControl.accessibilityLabel = "Thời lượng"
+        durationControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.durationMinutes = DurationClock.minutes(
+                from: self.durationControl.date,
+                step: RequestFormRules.durationStep,
+                range: RequestFormRules.durationRange,
+                calendar: VietnamTime.calendar
+            )
+            self.durationDidChange()
+        }, for: .valueChanged)
+        durationValueLabel.font = LegacyRequestStyle.digits(.headline, .bold)
+        durationValueLabel.adjustsFontForContentSizeCategory = true
+        durationValueLabel.textColor = .label
+
+        recipientsButton.accessibilityLabel = "Tạo đơn cho"
+        recipientsButton.addTarget(self, action: #selector(showRecipients), for: .touchUpInside)
+        recipientsValueLabel.font = LegacyRequestStyle.font(.body, .semibold)
+        recipientsValueLabel.adjustsFontForContentSizeCategory = true
+        recipientsValueLabel.textColor = .label
+        recipientsValueLabel.lineBreakMode = .byTruncatingTail
+        recipientsValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        transportControl.selectedSegmentIndex = Self.transports.firstIndex { $0.0 == transport } ?? UISegmentedControl.noSegment
+        transportControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let index = self.transportControl.selectedSegmentIndex
+            guard Self.transports.indices.contains(index) else { return }
+            self.transport = Self.transports[index].0
+            self.distanceSection?.isHidden = self.transport != "personal_vehicle"
+            self.renderValidation()
+        }, for: .valueChanged)
+
+        styleField(destinationField, placeholder: "Nhập địa điểm công tác")
+        destinationField.autocapitalizationType = .sentences
+        styleField(distanceField, placeholder: "Nhập số km")
+        distanceField.keyboardType = .decimalPad
+        [destinationField, distanceField].forEach {
             $0.addAction(UIAction { [weak self] _ in self?.renderValidation() }, for: .editingChanged)
         }
-        durationField.keyboardType = .decimalPad
-        durationField.borderStyle = .roundedRect
-        durationField.addAction(UIAction { [weak self] _ in self?.durationDidChange() }, for: .editingChanged)
-        durationField.placeholder = "Số phút (bội số của 5)"
-        if durationField.text == nil { durationField.text = "30" }
-        destinationField.placeholder = "Nhập địa điểm công tác"
-        destinationField.borderStyle = .roundedRect
-        destinationField.addAction(UIAction { [weak self] _ in self?.renderValidation() }, for: .editingChanged)
-        distanceField.placeholder = "Số km"
         lunchMealButton.isSelected = lunchMeal
         lunchMealButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -1931,18 +2276,51 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             self.dinnerMealButton.isSelected = self.dinnerMeal
         }, for: .touchUpInside)
 
+        // Nội dung đơn: the iOS 18+ editor's card, border and insets.
         reasonView.font = .preferredFont(forTextStyle: .body)
+        reasonView.adjustsFontForContentSizeCategory = true
+        reasonView.backgroundColor = .clear
         reasonView.delegate = self
-        reasonView.layer.borderColor = UIColor.separator.cgColor
-        reasonView.layer.borderWidth = 1
-        reasonView.layer.cornerRadius = 12
-        reasonView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        reasonView.textContainerInset = UIEdgeInsets(top: 17, left: 12, bottom: 17, right: 12)
+        reasonView.accessibilityLabel = "Nội dung đơn"
         reasonPlaceholder.text = "Mô tả lý do và thông tin cần người duyệt lưu ý"
-        reasonPlaceholder.textColor = .placeholderText
+        reasonPlaceholder.textColor = LegacyRequestStyle.muted.withAlphaComponent(0.72)
         reasonPlaceholder.font = .preferredFont(forTextStyle: .body)
+        reasonPlaceholder.adjustsFontForContentSizeCategory = true
         reasonPlaceholder.numberOfLines = 0
         reasonPlaceholder.isUserInteractionEnabled = false
+        reasonPlaceholder.isAccessibilityElement = false
+        reasonHolder.backgroundColor = LegacyRequestStyle.card
+        reasonHolder.layer.cornerRadius = 18
+        reasonHolder.layer.cornerCurve = .continuous
+        reasonHolder.layer.borderWidth = 1
+        reasonHolder.clipsToBounds = true
+        reasonHolder.addSubview(reasonView)
+        reasonHolder.addSubview(reasonPlaceholder)
+        reasonView.translatesAutoresizingMaskIntoConstraints = false
+        reasonPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            reasonView.leadingAnchor.constraint(equalTo: reasonHolder.leadingAnchor),
+            reasonView.trailingAnchor.constraint(equalTo: reasonHolder.trailingAnchor),
+            reasonView.topAnchor.constraint(equalTo: reasonHolder.topAnchor),
+            reasonView.bottomAnchor.constraint(equalTo: reasonHolder.bottomAnchor),
+            reasonView.heightAnchor.constraint(equalToConstant: 150),
+            reasonPlaceholder.leadingAnchor.constraint(equalTo: reasonHolder.leadingAnchor, constant: 17),
+            reasonPlaceholder.trailingAnchor.constraint(equalTo: reasonHolder.trailingAnchor, constant: -17),
+            reasonPlaceholder.topAnchor.constraint(equalTo: reasonHolder.topAnchor, constant: 17),
+        ])
         updateReasonPlaceholder()
+    }
+
+    private func styleField(_ field: UITextField, placeholder: String) {
+        field.placeholder = placeholder
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.borderStyle = .none
+        field.backgroundColor = LegacyRequestStyle.card
+        field.layer.cornerRadius = 14
+        field.layer.cornerCurve = .continuous
+        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
     }
 
     private func configureLayout() {
@@ -1955,28 +2333,52 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         scrollView.alwaysBounceVertical = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .vertical
-        stack.spacing = 16
+        stack.spacing = 22
+        // The iOS 18+ footer: a frosted rounded card, the warning above Gửi đơn.
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
-        bottomBar.layer.cornerRadius = 24
+        bottomBar.layer.cornerRadius = 25
         bottomBar.layer.cornerCurve = .continuous
         bottomBar.clipsToBounds = true
         bottomBar.layer.borderWidth = 0.75
-        bottomBar.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
-        validationLabel.font = UIFont.preferredFont(forTextStyle: .footnote).requestWeight(.semibold)
+        let warningIcon = LegacyRequestStyle.symbol("exclamationmark.triangle.fill", .footnote, weight: .semibold, color: .systemRed)
+        validationLabel.font = LegacyRequestStyle.font(.footnote, .semibold)
+        validationLabel.adjustsFontForContentSizeCategory = true
         validationLabel.textColor = .systemRed
         validationLabel.numberOfLines = 0
+        let warningRow = UIStackView(arrangedSubviews: [warningIcon, validationLabel])
+        warningRow.spacing = 8
+        warningRow.alignment = .firstBaseline
+        warningRow.translatesAutoresizingMaskIntoConstraints = false
+        warningView.addSubview(warningRow)
+        warningView.backgroundColor = .secondarySystemBackground
+        warningView.layer.cornerRadius = 20
+        warningView.layer.cornerCurve = .continuous
+        warningView.layer.borderWidth = 0.75
+        NSLayoutConstraint.activate([
+            warningRow.topAnchor.constraint(equalTo: warningView.topAnchor, constant: 10),
+            warningRow.bottomAnchor.constraint(equalTo: warningView.bottomAnchor, constant: -10),
+            warningRow.leadingAnchor.constraint(equalTo: warningView.leadingAnchor, constant: 12),
+            warningRow.trailingAnchor.constraint(equalTo: warningView.trailingAnchor, constant: -12),
+        ])
         var configuration = UIButton.Configuration.filled()
         configuration.cornerStyle = .fixed
-        configuration.background.cornerRadius = 16
+        configuration.background.cornerRadius = 17
         configuration.image = UIImage(systemName: "paperplane.fill")
-        configuration.imagePadding = 8
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .headline)
+        configuration.imagePadding = 10
         configuration.title = "Gửi đơn"
-        configuration.baseBackgroundColor = .systemRed
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = UIFont.preferredFont(forTextStyle: .headline)
+            return attributes
+        }
+        // Disabled, the system greys it, as SwiftUI's prominent button.
+        configuration.baseBackgroundColor = LegacyRequestStyle.red
         configuration.baseForegroundColor = .white
         submitButton.configuration = configuration
-        submitButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
         submitButton.addTarget(self, action: #selector(send), for: .touchUpInside)
-        let footerStack = UIStackView(arrangedSubviews: [validationLabel, submitButton])
+        let footerStack = UIStackView(arrangedSubviews: [warningView, submitButton])
         footerStack.axis = .vertical; footerStack.spacing = 8
         footerStack.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.contentView.addSubview(footerStack)
@@ -1994,119 +2396,147 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -18),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+            scrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40)
         ])
+        refreshBorders()
+    }
+
+    /// Layer borders are CGColors, which do not follow light and dark mode.
+    private func refreshBorders() {
+        let traits = traitCollection
+        let reasonBorder = reasonView.isFirstResponder ? LegacyRequestStyle.red.withAlphaComponent(0.78) : LegacyRequestStyle.fieldBorder
+        reasonHolder.layer.borderColor = reasonBorder.resolvedColor(with: traits).cgColor
+        bottomBar.layer.borderColor = UIColor.label.withAlphaComponent(0.07).resolvedColor(with: traits).cgColor
+        warningView.layer.borderColor = UIColor.separator.withAlphaComponent(0.40).resolvedColor(with: traits).cgColor
     }
 
     private func rebuildForm() {
         stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
-        kindButton.configuration?.title = kind.title
+        dateRows = []
         stack.addArrangedSubview(headerView())
         // Match the iOS 18+ composer: the recipient is the first choice a
         // manager sees, before selecting the request type.
-        let recipientsCard = card()
-        recipientsCard.addArrangedSubview(sectionTitle("Tạo đơn cho", icon: "person.2.fill"))
-        recipientsCard.addArrangedSubview(recipientsButton)
-        recipientsCard.addArrangedSubview(groupNoteLabel)
-        stack.addArrangedSubview(recipientsCard)
-        recipientsCardView = recipientsCard
-        recipientsCard.isHidden = !RequestFormRules.offersOtherRecipients(
+        let recipients = recipientsSection()
+        stack.addArrangedSubview(recipients)
+        recipientsCardView = recipients
+        recipients.isHidden = !RequestFormRules.offersOtherRecipients(
             employees: store.managedEmployees, loaded: recipientsLoaded
         )
-        let kindCard = card()
-        kindCard.addArrangedSubview(sectionTitle("Loại đơn", icon: "square.grid.2x2.fill"))
-        kindCard.addArrangedSubview(requestKindGrid())
-        stack.addArrangedSubview(kindCard)
+        stack.addArrangedSubview(section("Loại đơn", icon: "square.grid.2x2", [requestKindGrid()]))
 
-        let detailsCard = card()
+        // As on iOS 18+: Làm thêm giờ moves in Thời lượng's 5-minute steps,
+        // the other times to the minute. A time is never rounded when set.
+        let step = kind == .overtime ? RequestFormRules.durationStep : 1
+        fromPicker.minuteInterval = step
+        toPicker.minuteInterval = step
+        fromPicker.mode = kind == .attendance ? .time : .dateAndTime
+        toPicker.mode = kind == .attendance ? .time : .dateAndTime
+        fromPicker.fieldName = kind == .attendance ? "Giờ vào" : "Bắt đầu"
+        toPicker.fieldName = kind == .attendance ? "Giờ ra" : "Kết thúc"
         if kind == .attendance {
-            detailsCard.addArrangedSubview(section("Ngày đối chiếu", attendanceDatePicker))
-            detailsCard.addArrangedSubview(attendanceStatusLabel)
-            detailsCard.addArrangedSubview(dateSection(title: "Giờ chấm công", start: fromPicker, end: toPicker))
+            stack.addArrangedSubview(section("Ngày đối chiếu", icon: "calendar.badge.clock", [leading(attendanceDatePicker), attendanceTimes]))
+            renderAttendanceTimes()
             loadAttendanceForSelectedDay()
         } else if kind == .overtime {
-            detailsCard.addArrangedSubview(dateSection(title: "Thời gian làm thêm", start: fromPicker, end: toPicker))
-            detailsCard.addArrangedSubview(section("Thời lượng", durationField))
+            stack.addArrangedSubview(timeRangeSection("Thời gian làm thêm"))
+            stack.addArrangedSubview(section("Thời lượng", icon: "timer", [durationTile()]))
         } else if [.late, .early].contains(kind) {
-            detailsCard.addArrangedSubview(section(kind == .late ? "Ngày đi trễ" : "Ngày về sớm", dayPicker))
-            detailsCard.addArrangedSubview(section("Thời lượng", durationField))
+            stack.addArrangedSubview(section(kind == .late ? "Ngày đi trễ" : "Ngày về sớm", icon: "calendar", [leading(dayPicker)]))
+            stack.addArrangedSubview(section("Thời lượng", icon: "timer", [durationTile()]))
         } else {
-            detailsCard.addArrangedSubview(dateSection(title: dateTitle, start: fromPicker, end: toPicker))
+            stack.addArrangedSubview(timeRangeSection(dateTitle))
         }
         if kind == .business {
-            detailsCard.addArrangedSubview(section("Nơi công tác", destinationField))
-            detailsCard.addArrangedSubview(section("Phương tiện", transportButton))
-            if selectedTransport == "personal_vehicle" { detailsCard.addArrangedSubview(section("Quãng đường", distanceField)) }
-            detailsCard.addArrangedSubview(mealSection())
+            stack.addArrangedSubview(businessSection())
         }
-        stack.addArrangedSubview(detailsCard)
-        let reasonCard = card(); reasonCard.addArrangedSubview(sectionTitle("Nội dung đơn", icon: "text.alignleft")); reasonCard.addArrangedSubview(reasonSection())
-        stack.addArrangedSubview(reasonCard)
+        stack.addArrangedSubview(section("Nội dung đơn", icon: "text.alignleft", [reasonHolder]))
+        updateDateRowAxes()
+        renderDuration()
         updateRecipientsTitle()
         renderValidation()
     }
 
+    /// The red document icon over the large title, as on iOS 18+.
     private func headerView() -> UIView {
-        let icon = UIImageView(image: UIImage(systemName: "doc.badge.plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .bold)))
-        icon.tintColor = .systemRed
+        let icon = UIImageView(image: UIImage(systemName: "doc.badge.plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 25, weight: .semibold)))
+        icon.tintColor = LegacyRequestStyle.red
         icon.contentMode = .center
-        icon.backgroundColor = UIColor.systemRed.withAlphaComponent(0.12)
-        icon.layer.cornerRadius = 17
+        icon.backgroundColor = LegacyRequestStyle.red.withAlphaComponent(0.16)
+        icon.layer.cornerRadius = 16
         icon.layer.cornerCurve = .continuous
+        icon.isAccessibilityElement = false
         icon.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 54), icon.heightAnchor.constraint(equalToConstant: 54)])
-        let kicker = label(template == nil ? "ĐƠN TỪ" : "GỬI LẠI ĐƠN", style: .caption1, weight: .bold, color: .systemRed)
-        let heading = label(template == nil ? "Tạo đơn mới" : "Tạo lại đơn", style: .title2, weight: .bold, color: .label)
-        let subtitle = label("Điền thông tin để gửi người duyệt.", style: .subheadline, color: .secondaryLabel)
-        let texts = UIStackView(arrangedSubviews: [kicker, heading, subtitle])
-        texts.axis = .vertical; texts.spacing = 3
-        let row = UIStackView(arrangedSubviews: [icon, texts, UIView()])
-        row.alignment = .center; row.spacing = 12
-        return row
+        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 52), icon.heightAnchor.constraint(equalToConstant: 52)])
+        let title = LegacyRequestStyle.label(heading, LegacyRequestStyle.font(.title1, .bold), color: .label)
+        title.accessibilityTraits = .header
+        let column = UIStackView(arrangedSubviews: [icon, title])
+        column.axis = .vertical
+        column.spacing = 7
+        column.alignment = .leading
+        return column
     }
 
-    private func card() -> UIStackView {
-        let card = UIStackView()
-        card.axis = .vertical; card.spacing = 14
-        card.isLayoutMarginsRelativeArrangement = true
-        card.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
-        card.backgroundColor = .secondarySystemGroupedBackground
-        card.layer.cornerRadius = 20; card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = 0.75; card.layer.borderColor = UIColor.separator.withAlphaComponent(0.22).cgColor
-        return card
+    /// An icon and bold title over the section's content, on the background.
+    private func section(_ title: String, icon: String, _ content: [UIView], spacing: CGFloat = 12) -> UIStackView {
+        let column = UIStackView(arrangedSubviews: [sectionTitle(title, icon: icon, style: .subheadline)] + content)
+        column.axis = .vertical
+        column.spacing = spacing
+        return column
     }
 
-    private func mealSection() -> UIView {
-        let row = UIStackView(arrangedSubviews: [lunchMealButton, dinnerMealButton])
-        row.axis = .horizontal
-        row.distribution = .fillEqually
+    private func sectionTitle(_ text: String, icon: String, style: UIFont.TextStyle) -> UIView {
+        let image = LegacyRequestStyle.symbol(icon, style, weight: .bold, color: .label)
+        image.isAccessibilityElement = false
+        let title = LegacyRequestStyle.label(text, LegacyRequestStyle.font(style, .bold), color: .label)
+        title.accessibilityTraits = .header
+        let row = UIStackView(arrangedSubviews: [image, title])
+        row.alignment = .center
         row.spacing = 8
-        let container = UIStackView(arrangedSubviews: [label("Suất ăn", style: .subheadline, weight: .semibold, color: .secondaryLabel), row])
-        container.axis = .vertical
-        container.spacing = 8
-        return container
+        return row
     }
 
-    private func sectionTitle(_ text: String, icon: String) -> UIView {
-        let image = UIImageView(image: UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
-        image.tintColor = .systemRed
-        image.setContentHuggingPriority(.required, for: .horizontal)
-        let title = label(text, style: .subheadline, weight: .bold, color: .label)
-        let row = UIStackView(arrangedSubviews: [image, title, UIView()])
-        row.alignment = .center; row.spacing = 8
+    /// A caption ("NƠI ĐẾN") over a field.
+    private func field(_ title: String, _ control: UIView, spacing: CGFloat) -> UIStackView {
+        let caption = LegacyRequestStyle.label(title.uppercased(), LegacyRequestStyle.font(.caption1, .semibold), color: LegacyRequestStyle.muted)
+        let column = UIStackView(arrangedSubviews: [caption, control])
+        column.axis = .vertical
+        column.spacing = spacing
+        return column
+    }
+
+    /// `view` at its own width, on the leading side.
+    private func leading(_ view: UIView) -> UIView {
+        let row = UIStackView(arrangedSubviews: [view, LegacyRequestStyle.spacer()])
+        row.alignment = .center
         return row
+    }
+
+    private func recipientsSection() -> UIView {
+        let chevron = LegacyRequestStyle.symbol("chevron.down", .caption1, weight: .bold, color: LegacyRequestStyle.muted)
+        let content = UIStackView(arrangedSubviews: [recipientsValueLabel, LegacyRequestStyle.spacer(), chevron])
+        content.alignment = .center
+        content.spacing = 10
+        let row = LegacyRequestStyle.makeTappableCard(
+            content, control: recipientsButton,
+            insets: NSDirectionalEdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14), radius: 14
+        )
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        let column = UIStackView(arrangedSubviews: [sectionTitle("Tạo đơn cho", icon: "person.2.fill", style: .headline), row, groupNoteLabel])
+        column.axis = .vertical
+        column.spacing = 8
+        return column
     }
 
     private func requestKindGrid() -> UIView {
-        let columns = UIStackView(); columns.axis = .vertical; columns.spacing = 8
+        let columns = UIStackView(); columns.axis = .vertical; columns.spacing = 10
         let choices = [EmployeeRequestKind.leave, .business, .late, .early, .overtime, .sunday, .gate, .attendance]
         for index in stride(from: 0, to: choices.count, by: 2) {
-            let row = UIStackView(); row.axis = .horizontal; row.spacing = 8; row.distribution = .fillEqually
+            let row = UIStackView(); row.axis = .horizontal; row.spacing = 10; row.distribution = .fillEqually
             row.addArrangedSubview(requestKindButton(choices[index]))
             // An odd number of kinds leaves the last row with one button and
             // an empty half instead of reading past the end.
@@ -2120,26 +2550,204 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         return columns
     }
 
+    /// A white tile on the background; the chosen one in its kind's colour.
     private func requestKindButton(_ item: EmployeeRequestKind) -> UIButton {
+        let selected = item == kind
+        let color = UIColor(item.color)
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: item.icon)
-        configuration.imagePadding = 7
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        configuration.imagePadding = 10
         configuration.title = item.title
+        configuration.titleAlignment = .leading
         configuration.titleLineBreakMode = .byWordWrapping
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
-        configuration.baseForegroundColor = item == kind ? UIColor(item.color) : .label
-        configuration.background.backgroundColor = item == kind ? UIColor(item.color).withAlphaComponent(0.16) : .tertiarySystemGroupedBackground
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = UIFont.preferredFont(forTextStyle: .subheadline).requestWeight(.semibold)
+            return attributes
+        }
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 13, bottom: 8, trailing: 13)
+        configuration.baseForegroundColor = selected ? color : .label
+        configuration.background.backgroundColor = selected ? color.withAlphaComponent(0.2) : LegacyRequestStyle.card
         configuration.background.cornerRadius = 14
-        configuration.background.strokeColor = item == kind ? UIColor(item.color).withAlphaComponent(0.75) : UIColor.separator.withAlphaComponent(0.35)
+        configuration.background.strokeColor = selected ? color.withAlphaComponent(0.75) : UIColor.label.withAlphaComponent(0.12)
         configuration.background.strokeWidth = 1
         let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
             self?.kind = item
             self?.applyScheduleDefaults(for: item)
             self?.rebuildForm()
         })
-        button.titleLabel?.font = UIFont.preferredFont(forTextStyle: .subheadline).requestWeight(.semibold)
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+        button.contentHorizontalAlignment = .leading
+        if selected { button.accessibilityTraits.insert(.selected) }
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         return button
+    }
+
+    /// Bắt đầu and Kết thúc on one card.
+    private func timeRangeSection(_ title: String) -> UIView {
+        let rows = UIStackView(arrangedSubviews: [dateRow("Bắt đầu", fromPicker, start: true), dateRow("Kết thúc", toPicker, start: false)])
+        rows.axis = .vertical
+        rows.spacing = 10
+        let card = LegacyRequestStyle.makeCard(rows, insets: NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14), radius: 18)
+        return section(title, icon: "calendar.badge.clock", [card])
+    }
+
+    /// "● Bắt đầu" in red or "✓ Kết thúc" in green, then the field.
+    private func dateRow(_ title: String, _ field: LegacyRequestDateField, start: Bool) -> UIView {
+        let color = start ? LegacyRequestStyle.red : UIColor.systemGreen
+        let icon = LegacyRequestStyle.symbol(start ? "arrow.right.circle.fill" : "checkmark.circle.fill", .subheadline, weight: .semibold, color: color)
+        let text = LegacyRequestStyle.label(title, LegacyRequestStyle.font(.subheadline, .semibold), color: color, lines: 1)
+        text.adjustsFontSizeToFitWidth = true
+        text.minimumScaleFactor = 0.8
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let label = UIStackView(arrangedSubviews: [icon, text])
+        label.spacing = 4
+        label.alignment = .center
+        // VoiceOver reads the field's own label instead.
+        label.accessibilityElementsHidden = true
+        let spacer = LegacyRequestStyle.spacer()
+        let row = UIStackView(arrangedSubviews: [label, spacer, field])
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        dateRows.append((row, spacer))
+        return row
+    }
+
+    private func updateDateRowAxes() {
+        let compact = LegacyRequestStyle.isCompact(traitCollection)
+        for (row, spacer) in dateRows {
+            row.axis = compact ? .horizontal : .vertical
+            row.alignment = compact ? .center : .leading
+            row.spacing = compact ? 6 : 8
+            spacer.isHidden = !compact
+        }
+    }
+
+    /// Thông tin công tác: NƠI ĐẾN, PHƯƠNG TIỆN, SỐ KM, SUẤT ĂN.
+    private func businessSection() -> UIView {
+        let meals = UIStackView(arrangedSubviews: [lunchMealButton, dinnerMealButton])
+        meals.axis = .horizontal
+        meals.distribution = .fillEqually
+        meals.spacing = 8
+        let distance = field("Số km", distanceField, spacing: 6)
+        distance.isHidden = transport != "personal_vehicle"
+        distanceSection = distance
+        return section("Thông tin công tác", icon: "airplane", [
+            field("Nơi đến", destinationField, spacing: 6),
+            field("Phương tiện", transportControl, spacing: 8),
+            distance,
+            field("Suất ăn", meals, spacing: 8),
+        ], spacing: 14)
+    }
+
+    /// The Thời lượng tile: icon and chevron, caption, bold value; the whole
+    /// tile opens Apple's time wheels (`durationControl`).
+    private func durationTile() -> UIView {
+        let icon = LegacyRequestStyle.symbol("timer", .body, weight: .regular, color: UIColor(kind.color))
+        let chevron = LegacyRequestStyle.symbol("chevron.down", .caption1, weight: .bold, color: LegacyRequestStyle.muted)
+        let top = UIStackView(arrangedSubviews: [icon, LegacyRequestStyle.spacer(), chevron])
+        top.alignment = .center
+        let caption = LegacyRequestStyle.label("Thời lượng", LegacyRequestStyle.font(.caption1), color: LegacyRequestStyle.muted)
+        let content = UIStackView(arrangedSubviews: [top, caption, durationValueLabel])
+        content.axis = .vertical
+        content.spacing = 7
+        return LegacyRequestStyle.makeTappableCard(
+            content, control: durationControl,
+            insets: NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12), radius: 14
+        )
+    }
+
+    private func renderDuration() {
+        let title = DurationClock.title(minutes: durationMinutes)
+        durationValueLabel.text = title
+        durationControl.accessibilityValue = title
+        let clock = DurationClock.date(forMinutes: durationMinutes, calendar: VietnamTime.calendar)
+        if durationControl.date != clock { durationControl.date = clock }
+    }
+
+    /// Xác nhận giờ công: GIỜ VÀO and GIỜ RA side by side (one over the
+    /// other at accessibility text sizes). A recorded time is shown as it
+    /// is, in green, and cannot be changed; a missing one is "Thiếu" in red
+    /// with the time to send, chosen on the card. Before the attendance is
+    /// known: the two time fields.
+    private func renderAttendanceTimes() {
+        attendanceTimes.arrangedSubviews.forEach { attendanceTimes.removeArrangedSubview($0); $0.removeFromSuperview() }
+        checkInChosenLabel = nil
+        checkOutChosenLabel = nil
+        let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        attendanceTimes.axis = large ? .vertical : .horizontal
+        if let day = attendanceDay {
+            attendanceTimes.alignment = large ? .fill : .center
+            attendanceTimes.distribution = large ? .fill : .fillEqually
+            attendanceTimes.addArrangedSubview(attendanceCard(title: "GIỜ VÀO", name: "Giờ vào", recorded: day.checkIn, control: checkInControl, isCheckIn: true))
+            attendanceTimes.addArrangedSubview(attendanceCard(title: "GIỜ RA", name: "Giờ ra", recorded: day.checkOut, control: checkOutControl, isCheckIn: false))
+        } else {
+            attendanceTimes.alignment = large ? .leading : .center
+            attendanceTimes.distribution = .fill
+            attendanceTimes.addArrangedSubview(fromPicker)
+            attendanceTimes.addArrangedSubview(toPicker)
+            if !large { attendanceTimes.addArrangedSubview(LegacyRequestStyle.spacer()) }
+        }
+        renderAttendanceChoices()
+    }
+
+    private func attendanceCard(title: String, name: String, recorded: String?, control: DatePopoverControl, isCheckIn: Bool) -> UIView {
+        let compact = LegacyRequestStyle.isCompact(traitCollection)
+        let missing = recorded == nil
+        let muted = LegacyRequestStyle.muted
+        var top: [UIView] = [
+            LegacyRequestStyle.label(title, LegacyRequestStyle.font(.caption1, .semibold), color: muted, lines: 1),
+            LegacyRequestStyle.spacer(),
+        ]
+        if missing { top.append(LegacyRequestStyle.symbol("chevron.down", .caption1, weight: .bold, color: muted)) }
+        let topRow = UIStackView(arrangedSubviews: top)
+        topRow.alignment = .center
+        topRow.spacing = 4
+        let valueText = recorded.flatMap(VietnamTime.date(fromISO8601:)).map { VietnamTime.clock.string(from: $0) } ?? "Thiếu"
+        let value = LegacyRequestStyle.label(
+            valueText, LegacyRequestStyle.digits(compact ? .headline : .title3, .bold),
+            color: missing ? LegacyRequestStyle.red : .systemGreen, lines: 1
+        )
+        let content = UIStackView(arrangedSubviews: [topRow, value])
+        content.axis = .vertical
+        content.spacing = compact ? 4 : 6
+        if missing {
+            let clock = LegacyRequestStyle.symbol("clock", .body, weight: .semibold, color: .label)
+            let chosen = LegacyRequestStyle.label(nil, LegacyRequestStyle.digits(.body, .semibold), color: .label, lines: 1)
+            let row = UIStackView(arrangedSubviews: [clock, chosen, LegacyRequestStyle.spacer()])
+            row.alignment = .center
+            row.spacing = 6
+            content.addArrangedSubview(row)
+            if isCheckIn { checkInChosenLabel = chosen } else { checkOutChosenLabel = chosen }
+        } else {
+            content.addArrangedSubview(LegacyRequestStyle.label(
+                "Đã ghi nhận", LegacyRequestStyle.font(.caption1), color: UIColor.systemGreen.withAlphaComponent(0.8)
+            ))
+        }
+        let inset: CGFloat = compact ? 10 : 12
+        let insets = NSDirectionalEdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
+        let card: UIView
+        if missing {
+            card = LegacyRequestStyle.makeTappableCard(content, control: control, insets: insets, radius: 14)
+        } else {
+            card = LegacyRequestStyle.makeCard(content, insets: insets, radius: 14)
+            card.isAccessibilityElement = true
+            card.accessibilityLabel = name
+            card.accessibilityValue = "\(valueText), đã ghi nhận"
+        }
+        card.heightAnchor.constraint(greaterThanOrEqualToConstant: compact ? (missing ? 88 : 76) : 106).isActive = true
+        return card
+    }
+
+    /// The time a missing Giờ vào / Giờ ra card sends, and its wheels.
+    private func renderAttendanceChoices() {
+        let fromText = VietnamTime.clock.string(from: fromPicker.date)
+        let toText = VietnamTime.clock.string(from: toPicker.date)
+        checkInChosenLabel?.text = fromText
+        checkOutChosenLabel?.text = toText
+        if checkInControl.date != fromPicker.date { checkInControl.date = fromPicker.date }
+        if checkOutControl.date != toPicker.date { checkOutControl.date = toPicker.date }
+        checkInControl.accessibilityValue = fromText
+        checkOutControl.accessibilityValue = toText
     }
 
     // Defaults, durations, validation and the sent fields are the iOS 18+
@@ -2152,22 +2760,24 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         fromPicker.date = defaults.start
         toPicker.date = defaults.end
         if nextKind == .late || nextKind == .early { dayPicker.date = defaults.start }
-        if let minutes = defaults.durationMinutes { durationField.text = String(minutes) }
+        if let minutes = defaults.durationMinutes { durationMinutes = minutes; renderDuration() }
     }
 
     private var overtimeDurationMinutes: Int {
-        RequestFormRules.validDuration(RequestFormRules.decimal(durationField.text)) ?? RequestFormRules.defaultDurationMinutes
+        RequestFormRules.validDuration(Double(durationMinutes)) ?? RequestFormRules.defaultDurationMinutes
     }
 
     private func setOvertimeDuration(_ minutes: Int) {
-        durationField.text = String(minutes)
+        durationMinutes = minutes
+        renderDuration()
     }
 
     private func durationDidChange() {
         scheduleEdited = true
-        if kind == .overtime, let minutes = RequestFormRules.validDuration(RequestFormRules.decimal(durationField.text)) {
+        if kind == .overtime, let minutes = RequestFormRules.validDuration(Double(durationMinutes)) {
             toPicker.date = fromPicker.date.addingTimeInterval(TimeInterval(minutes * 60))
         }
+        renderDuration()
         renderValidation()
     }
 
@@ -2223,13 +2833,15 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             else {
                 attendanceDay = nil
                 fromPicker.isEnabled = true; toPicker.isEnabled = true
-                attendanceStatusLabel.text = "Đang tải dữ liệu chấm công…"
+                renderAttendanceTimes()
             }
             guard session.shouldRevalidateAttendanceMonth(month), let refreshed = try? await session.loadAttendanceMonth(month, token: token) else { return }
             applyAttendance(refreshed, selectedKey: selectedKey, keepTimes: keepTimes)
         }
     }
 
+    /// A recorded time is kept exactly as recorded (07:28 stays 07:28, sent
+    /// with its seconds): nothing rounds it to a picker's minute interval.
     private func applyAttendance(_ data: AttendanceMonth, selectedKey: String, keepTimes: Bool) {
         guard kind == .attendance,
               VietnamTime.dayKey.string(from: attendanceDatePicker.date) == selectedKey else { return }
@@ -2244,20 +2856,8 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         }
         fromPicker.isEnabled = attendanceDay?.checkIn == nil
         toPicker.isEnabled = attendanceDay?.checkOut == nil
-        let inText = attendanceDay?.checkIn.flatMap(VietnamTime.date(fromISO8601:)).map { VietnamTime.clock.string(from: $0) } ?? "Chưa có"
-        let outText = attendanceDay?.checkOut.flatMap(VietnamTime.date(fromISO8601:)).map { VietnamTime.clock.string(from: $0) } ?? "Chưa có"
-        attendanceStatusLabel.text = "Giờ vào: \(inText) · Giờ ra: \(outText)"
+        renderAttendanceTimes()
         renderValidation()
-    }
-
-    private func label(_ text: String, style: UIFont.TextStyle, weight: UIFont.Weight = .regular, color: UIColor) -> UILabel {
-        let result = UILabel()
-        result.text = text
-        result.font = UIFont.preferredFont(forTextStyle: style).requestWeight(weight)
-        result.adjustsFontForContentSizeCategory = true
-        result.textColor = color
-        result.numberOfLines = 0
-        return result
     }
 
     private var dateTitle: String {
@@ -2271,57 +2871,14 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         }
     }
 
-    private func section(_ title: String, _ control: UIView) -> UIView {
-        let box = UIStackView()
-        box.axis = .vertical; box.spacing = 7
-        let label = UILabel(); label.text = title.uppercased(); label.font = .preferredFont(forTextStyle: .caption1).withSize(12); label.textColor = .secondaryLabel
-        box.addArrangedSubview(label); box.addArrangedSubview(control)
-        return box
-    }
-
-    private func dateSection(title: String, start: UIDatePicker, end: UIDatePicker) -> UIView {
-        let box = UIStackView(); box.axis = .vertical; box.spacing = 7
-        let label = UILabel(); label.text = title.uppercased(); label.font = .preferredFont(forTextStyle: .caption1).withSize(12); label.textColor = .secondaryLabel
-        let row = UIStackView(); row.axis = .vertical; row.spacing = 8
-        row.addArrangedSubview(labeledControl("Bắt đầu", start)); row.addArrangedSubview(labeledControl("Kết thúc", end))
-        box.addArrangedSubview(label); box.addArrangedSubview(row)
-        return box
-    }
-
-    private func labeledControl(_ title: String, _ control: UIView) -> UIView {
-        let row = UIStackView(); row.axis = .horizontal; row.alignment = .center
-        let label = UILabel(); label.text = title; label.textColor = .secondaryLabel
-        row.addArrangedSubview(label); row.addArrangedSubview(UIView()) ; row.addArrangedSubview(control)
-        return row
-    }
-
-    private func reasonSection() -> UIView {
-        let holder = UIView(); holder.addSubview(reasonView); holder.addSubview(reasonPlaceholder)
-        reasonView.translatesAutoresizingMaskIntoConstraints = false; reasonPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            reasonView.leadingAnchor.constraint(equalTo: holder.leadingAnchor), reasonView.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
-            reasonView.topAnchor.constraint(equalTo: holder.topAnchor), reasonView.bottomAnchor.constraint(equalTo: holder.bottomAnchor), reasonView.heightAnchor.constraint(equalToConstant: 150),
-            reasonPlaceholder.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 16), reasonPlaceholder.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16), reasonPlaceholder.topAnchor.constraint(equalTo: holder.topAnchor, constant: 16)
-        ])
-        return holder
-    }
-
-    private var selectedTransport: String { transportButton.accessibilityIdentifier ?? "personal_vehicle" }
-    private func setTransport(_ value: String) {
-        transportButton.accessibilityIdentifier = value
-        let options = [("personal_vehicle", "Xe cá nhân"), ("grab", "Grab"), ("company_vehicle", "Xe công ty")]
-        transportButton.configuration?.title = options.first { $0.0 == value }?.1 ?? "Xe cá nhân"
-        transportButton.menu = UIMenu(children: options.map { code, title in
-            UIAction(title: title, state: code == value ? .on : .off) { [weak self] _ in self?.setTransport(code); self?.rebuildForm() }
-        })
-    }
-
     private func updateRecipientsTitle() {
         // The selection is initialised when the directory loads.
-        recipientsButton.configuration?.title = RequestFormRules.recipientSummary(
+        let summary = RequestFormRules.recipientSummary(
             employees: store.managedEmployees, selected: selectedRecipientIDs,
             loaded: recipientsLoaded, initialized: true
         )
+        recipientsValueLabel.text = summary
+        recipientsButton.accessibilityValue = summary
         let note = RequestFormRules.groupRoutingNote(
             employees: store.managedEmployees, selected: selectedRecipientIDs, loaded: recipientsLoaded
         )
@@ -2350,9 +2907,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
 
     @objc private func close() { dismiss(animated: true) }
 
-    /// The typed duration, when valid (Đi trễ, Về sớm, Làm thêm giờ).
+    /// The chosen duration, when valid (Đi trễ, Về sớm, Làm thêm giờ).
     private var typedDuration: Int? {
-        RequestFormRules.validDuration(RequestFormRules.decimal(durationField.text))
+        RequestFormRules.validDuration(Double(durationMinutes))
     }
 
     /// The times as sent: Đi trễ / Về sớm follow the shift of the chosen day.
@@ -2371,9 +2928,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
                 kind: kind.form,
                 reason: reasonView.text,
                 destination: destinationField.text ?? "",
-                transport: selectedTransport,
+                transport: transport,
                 distanceText: distanceField.text ?? "",
-                durationMinutesText: RequestFormRules.decimal(durationField.text),
+                durationMinutesText: Double(durationMinutes),
                 start: dates.start,
                 end: dates.end,
                 recipientsLoaded: recipientsLoaded,
@@ -2388,11 +2945,10 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     private func renderValidation() {
         let warning = isSending ? nil : validationMessage
         validationLabel.text = warning
-        validationLabel.isHidden = warning == nil
+        warningView.isHidden = warning == nil
         var configuration = submitButton.configuration
-        configuration?.baseBackgroundColor = warning == nil && !isSending ? .systemRed : .systemGray3
-        configuration?.background.backgroundColor = warning == nil && !isSending ? .systemRed : .systemGray3
         configuration?.title = isSending ? "Đang gửi…" : "Gửi đơn"
+        configuration?.showsActivityIndicator = isSending
         submitButton.configuration = configuration
         submitButton.isEnabled = warning == nil && !isSending
         navigationController?.isModalInPresentation = isSending || scheduleEdited || currentInput != initialInput
@@ -2412,7 +2968,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             ? RequestFormRules.durationReason(kindTitle: kind.title, minutes: typedDuration ?? RequestFormRules.defaultDurationMinutes, reason: cleanReason)
             : cleanReason
         let business = RequestFormRules.businessFields(
-            kind: kind.form, destination: destinationField.text ?? "", transport: selectedTransport,
+            kind: kind.form, destination: destinationField.text ?? "", transport: transport,
             distanceText: distanceField.text ?? "", lunchMeal: lunchMeal, dinnerMeal: dinnerMeal
         )
         let recipients = recipientsLoaded ? Array(selectedRecipientIDs) : nil
@@ -2435,6 +2991,8 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     }
 
     func textViewDidChange(_ textView: UITextView) { updateReasonPlaceholder(); renderValidation() }
+    func textViewDidBeginEditing(_ textView: UITextView) { refreshBorders() }
+    func textViewDidEndEditing(_ textView: UITextView) { refreshBorders() }
     private func updateReasonPlaceholder() { reasonPlaceholder.isHidden = !reasonView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private static func numberText(_ value: Double) -> String { RequestFormRules.numberText(value) }
 }
