@@ -298,6 +298,11 @@ private final class NativeAppContainerViewController: UIViewController {
     func presentRequestFormPreviewForUITests(kindName: String) {
         RequestFormPreview.present(kindName: kindName, session: session, presenter: OnlineMeetingLauncher.topViewController() ?? self)
     }
+
+    /// Screenshots only: the meeting booking form over whatever is showing (signed out).
+    func presentMeetingBookingPreviewForUITests(kindName: String) {
+        MeetingBookingPreview.present(kindName: kindName, session: session, presenter: OnlineMeetingLauncher.topViewController() ?? self)
+    }
     #endif
     private let launchLogger = Logger(subsystem: "net.sukavinagroup.user", category: "launch")
     private var stateObservation: AnyCancellable?
@@ -720,6 +725,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             let kindName = arguments[index + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 (window.rootViewController as? NativeAppContainerViewController)?.presentRequestFormPreviewForUITests(kindName: kindName)
+            }
+        }
+        // Screenshots: the meeting booking form (ios-request-forms.yml, screens: booking).
+        if let index = arguments.firstIndex(of: "-UITestMeetingBookingPreview"), index + 1 < arguments.count {
+            let kindName = arguments[index + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                (window.rootViewController as? NativeAppContainerViewController)?.presentMeetingBookingPreviewForUITests(kindName: kindName)
             }
         }
         #endif

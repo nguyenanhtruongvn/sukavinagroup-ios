@@ -2761,6 +2761,10 @@ final class SessionStore: ObservableObject {
     /// Invitees are supporting data for the booking form. Keep them in RAM for
     /// a short window and coalesce concurrent opens of the booking sheet.
     func refreshMeetingInvitees(force: Bool = false) async -> String? {
+        #if DEBUG
+        // Screenshots: the made-up invitees are already in place.
+        if MeetingBookingPreview.isActive { return nil }
+        #endif
         guard let token else { return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." }
 
         if !force,
@@ -3134,6 +3138,12 @@ final class SessionStore: ObservableObject {
     /// Returns a server-facing failure message so the booking form can present
     /// a short, contextual notice instead of a global blocking alert.
     func createMeeting(room: MeetingRoom, title: String, start: Date, duration: Int, participants: [String]) async -> String? {
+        #if DEBUG
+        // Screenshots: never booked; records what would be sent.
+        if MeetingBookingPreview.isActive {
+            return MeetingBookingPreview.refuse(room: room, title: title, start: start, duration: duration, participants: participants)
+        }
+        #endif
         guard let token else { return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." }
         isWorking = true
         defer { isWorking = false }

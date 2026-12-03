@@ -198,7 +198,22 @@ struct MeetingBookingSheet: View {
             } message: {
                 Text("Tiêu đề và người được mời bạn đã chọn sẽ không được lưu.")
             }
-            .onAppear { start = initialStartTime }
+            .onAppear {
+                start = initialStartTime
+                #if DEBUG
+                // Screenshots (MeetingBookingPreview): made-up input, refused submit.
+                if MeetingBookingPreview.isActive {
+                    if let seed = MeetingBookingPreview.seed {
+                        title = seed.title
+                        selected = seed.selected
+                        selectedDepartments = seed.departments
+                        query = seed.query
+                        departmentQuery = seed.departmentQuery
+                    }
+                    MeetingBookingPreview.submit = { createBooking() }
+                }
+                #endif
+            }
             .task {
                 inviteesError = await session.refreshMeetingInvitees()
                 departmentsCache = Self.departmentList(meetingStore.invitees)
