@@ -2640,6 +2640,10 @@ final class SessionStore: ObservableObject {
     /// Shows the last confirmed schedule immediately and only revalidates when it is stale.
     /// Realtime/APNs events and explicit user refreshes bypass the freshness window.
     func refreshMeetingSchedule(date: Date = .now, force: Bool = false, markViewed: Bool = true) async {
+        #if DEBUG
+        // Screenshots (MeetingRoomsPreview): the made-up schedule stays.
+        if MeetingRoomsPreview.isActive { return }
+        #endif
         // The login prewarmer must not take control of the day if the user
         // has already entered the Rooms tab and selected another date.
         if !markViewed && hasViewedMeetingSchedule { return }
@@ -2763,7 +2767,7 @@ final class SessionStore: ObservableObject {
     func refreshMeetingInvitees(force: Bool = false) async -> String? {
         #if DEBUG
         // Screenshots: the made-up invitees are already in place.
-        if MeetingBookingPreview.isActive { return nil }
+        if MeetingBookingPreview.isActive || MeetingRoomsPreview.isActive { return nil }
         #endif
         guard let token else { return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." }
 
@@ -2809,7 +2813,10 @@ final class SessionStore: ObservableObject {
     }
 
     func cachedMeetingBookingDetails(id: String) -> MeetingBookingDetails? {
-        meetingDetailsCache[id]?.value
+        #if DEBUG
+        if MeetingRoomsPreview.isActive { return MeetingRoomsPreview.details[id] }
+        #endif
+        return meetingDetailsCache[id]?.value
     }
 
     /// Returns fresh details from a short-lived RAM cache when possible.
@@ -2818,6 +2825,10 @@ final class SessionStore: ObservableObject {
     /// share one network request.
     func meetingBookingDetails(id: String, forceRefresh: Bool = false) async -> MeetingBookingDetails? {
         guard !id.isEmpty else { return nil }
+        #if DEBUG
+        // Screenshots (MeetingRoomsPreview): made-up details, no request.
+        if MeetingRoomsPreview.isActive { return MeetingRoomsPreview.details[id] }
+        #endif
 
         let cached = meetingDetailsCache[id]
         if !forceRefresh,
@@ -2897,6 +2908,9 @@ final class SessionStore: ObservableObject {
     /// that have not started yet. Keep the visible day in sync immediately;
     /// the server also broadcasts the change to every other signed-in client.
     func cancelMeeting(id: String, scheduledAt: String) async -> String? {
+        #if DEBUG
+        if MeetingRoomsPreview.isActive { return MeetingRoomsPreview.refusal }
+        #endif
         guard let token else { return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." }
         isWorking = true
         defer { isWorking = false }
@@ -2923,6 +2937,9 @@ final class SessionStore: ObservableObject {
     /// notification. The fresh details replace the cached ones so the
     /// participant list shows them at once.
     func inviteToMeeting(bookingID: String, participantIDs: [String]) async -> MeetingInviteOutcome {
+        #if DEBUG
+        if MeetingRoomsPreview.isActive { return .failed(MeetingRoomsPreview.refusal) }
+        #endif
         guard let token else { return .failed("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.") }
         guard !participantIDs.isEmpty else { return .failed("Hãy chọn người cần mời.") }
         do {
@@ -3090,6 +3107,9 @@ final class SessionStore: ObservableObject {
     /// endpoint remains unchanged for older clients; only the optional minute
     /// choice is new UI state sent to the existing extend API.
     func performMeetingControl(bookingID: String, action: String, extensionMinutes: Int = 5) async -> String? {
+        #if DEBUG
+        if MeetingRoomsPreview.isActive { return MeetingRoomsPreview.refusal }
+        #endif
         // Callers show the message next to the control (not globally too).
         guard let token else {
             return "Phiên đăng nhập đã hết hạn. Vui lòng mở ứng dụng và đăng nhập lại."

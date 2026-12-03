@@ -611,6 +611,12 @@ struct MyMeetingsSheet: View {
                 }
             }
             .task { await session.refreshMeetingSchedule(date: day) }
+            #if DEBUG
+            .onAppear {
+                // Screenshots (MeetingRoomsPreview, kind mine-past).
+                if MeetingRoomsPreview.startsWithPast { showsUpcoming = false }
+            }
+            #endif
             .sheet(item: $selectedMeeting) { meeting in
                 if let room = meetingStore.rooms.first(where: { $0.id == meeting.roomId }) {
                     MeetingBookingDetailSheet(booking: meeting, room: room)

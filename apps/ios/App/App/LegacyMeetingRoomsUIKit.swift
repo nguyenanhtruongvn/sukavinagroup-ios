@@ -190,15 +190,19 @@ private enum LegacyMeetingUI {
     }
 
     /// Loading (nil symbol), failure or empty state for a list background.
+    /// The failure and empty states are laid out as iOS 18+'s
+    /// ContentUnavailableView: symbol, bold title, the message in body text
+    /// and a small capsule button, with more room between them.
     static func stateView(symbol: String?, title: String, message: String?, action: (String, UIAction)?) -> UIView {
         let stack = UIStackView()
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 10
+        stack.spacing = symbol == nil ? 10 : 6
         if let symbol {
             let image = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .regular)))
             image.tintColor = .secondaryLabel
             stack.addArrangedSubview(image)
+            stack.setCustomSpacing(18, after: image)
         } else {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
@@ -211,29 +215,35 @@ private enum LegacyMeetingUI {
         titleLabel.numberOfLines = 0
         titleLabel.textAlignment = .center
         stack.addArrangedSubview(titleLabel)
+        titleLabel.adjustsFontForContentSizeCategory = true
         if let message {
             let messageLabel = UILabel()
             messageLabel.text = message
-            messageLabel.font = .preferredFont(forTextStyle: .subheadline)
+            messageLabel.font = .preferredFont(forTextStyle: .title3)
+            messageLabel.adjustsFontForContentSizeCategory = true
             messageLabel.textColor = .secondaryLabel
             messageLabel.numberOfLines = 0
             messageLabel.textAlignment = .center
             stack.addArrangedSubview(messageLabel)
+            stack.setCustomSpacing(28, after: messageLabel)
         }
         if let action {
             var configuration = UIButton.Configuration.filled()
             configuration.title = action.0
-            configuration.baseBackgroundColor = .systemRed
-            configuration.cornerStyle = .medium
+            configuration.baseBackgroundColor = UIColor(AppTheme.red)
+            configuration.cornerStyle = .capsule
+            configuration.buttonSize = .small
             stack.addArrangedSubview(UIButton(configuration: configuration, primaryAction: action.1))
         }
         let container = UIView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
+        // Loading 60 pt below the header; the others where iOS 18+ draws them.
+        let side: CGFloat = symbol == nil ? 32 : 56
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 60),
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: symbol == nil ? 60 : 86),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: side),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -side),
         ])
         return container
     }
@@ -275,6 +285,9 @@ private final class LegacyMeetingRoomsController: UIViewController, UITableViewD
     /// that reloadData, so cells index this copy, not the live store (which
     /// changes a run-loop turn before the coalesced reload).
     private var rooms: [MeetingRoom] = []
+    /// The last "Tham gia ngay" failure per booking, shown under the button
+    /// until the next try (as OnlineQuickJoinRow on iOS 18+).
+    private var joinErrors: [String: String] = [:]
 
     init(session: SessionStore) {
         self.session = session
@@ -522,13 +535,17 @@ private final class LegacyMeetingRoomsController: UIViewController, UITableViewD
             onBook: { [weak self] in self?.openBooking(room) },
             onMoveUp: path.row > 0 ? { [weak self] in self?.move(room, by: -1) } : nil,
             onMoveDown: path.row < rooms.count - 1 ? { [weak self] in self?.move(room, by: 1) } : nil,
+            joinErrors: joinErrors,
             onJoin: { [weak self] booking, done in
                 guard let self else { return done() }
                 Task { @MainActor in
                     let failure = await OnlineMeetingLauncher.join(session: self.session, bookingID: booking.id, title: booking.title)
                     done()
-                    if let failure {
-                        self.present(OnlineMeetingJoinUI.alert(failure), animated: true)
+                    // A line under the button, as iOS 18+ shows it (it was
+                    // an alert); cleared by the next try that works.
+                    if self.joinErrors[booking.id] != failure {
+                        self.joinErrors[booking.id] = failure
+                        self.reload()
                     }
                 }
             }
@@ -541,13 +558,38 @@ private final class LegacyMeetingRoomsController: UIViewController, UITableViewD
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt path: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
         guard rooms.indices.contains(path.row) else { return nil }
         let room = rooms[path.row]
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        return UIContextMenuConfiguration(identifier: room.id as NSString, previewProvider: nil) { [weak self] _ in
             let up = UIAction(title: "Chuyển phòng lên trên", image: UIImage(systemName: "arrow.up")) { _ in self?.move(room, by: -1) }
             let down = UIAction(title: "Chuyển phòng xuống dưới", image: UIImage(systemName: "arrow.down")) { _ in self?.move(room, by: 1) }
             if path.row <= 0 { up.attributes = .disabled }
             if path.row >= (self?.rooms.count ?? 0) - 1 { down.attributes = .disabled }
             return UIMenu(children: [up, down])
         }
+    }
+
+    // The long-press preview and the lifted card in the card's own rounded
+    // shape, not the row's rectangle (MeetingRoomsView's contentShape).
+    func tableView(_ tableView: UITableView, previewForHighlightingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        cardPreview(configuration)
+    }
+
+    func tableView(_ tableView: UITableView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        cardPreview(configuration)
+    }
+
+    private func cardPreview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        guard let id = configuration.identifier as? String,
+              let row = rooms.firstIndex(where: { $0.id == id }),
+              let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? LegacyRoomCardCell else { return nil }
+        return cell.cardPreview()
+    }
+
+    func tableView(_ tableView: UITableView, dragPreviewParametersForRowAt path: IndexPath) -> UIDragPreviewParameters? {
+        (tableView.cellForRow(at: path) as? LegacyRoomCardCell)?.cardDragParameters()
+    }
+
+    func tableView(_ tableView: UITableView, dropPreviewParametersForRowAt path: IndexPath) -> UIDragPreviewParameters? {
+        (tableView.cellForRow(at: path) as? LegacyRoomCardCell)?.cardDragParameters()
     }
 
     private func move(_ room: MeetingRoom, by offset: Int) {
@@ -658,10 +700,18 @@ private final class LegacyRoomCardCell: UITableViewCell {
     private var onMoveDown: (() -> Void)?
     private var available = true
     private var isOnline = false
-    /// Your online meeting open now: the button becomes "Tham gia ngay".
+    /// Your online meeting open now: "● Đang diễn ra · 09:00" over its own
+    /// "Tham gia ngay" in place of the status line, as OnlineQuickJoinRow on
+    /// iOS 18+ (the card's button stays "Đặt lịch họp").
     private var joinable: MeetingBooking?
-    /// Join, then `done` (the button is disabled until then: no double join).
+    /// Join, then `done` (no second join until then).
     private var onJoin: ((MeetingBooking, @escaping () -> Void) -> Void)?
+    private let joinRow = UIStackView()
+    private let joinDot = UIView()
+    private let joinStatus = UILabel()
+    private let joinButton = UIButton(configuration: .filled())
+    private let joinErrorLabel = UILabel()
+    private static let joinGreen = UIColor(red: 0.09, green: 0.66, blue: 0.34, alpha: 1)
     private var imageTask: Task<Void, Never>?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -719,6 +769,29 @@ private final class LegacyRoomCardCell: UITableViewCell {
         statusLabel.numberOfLines = 0
         statusLabel.lineBreakMode = .byWordWrapping
 
+        // OnlineQuickJoinRow: a 7 pt dot and the status, the 36 pt green
+        // "Tham gia ngay", and the last join error in red below it.
+        joinDot.layer.cornerRadius = 3.5
+        joinDot.backgroundColor = Self.joinGreen
+        joinDot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([joinDot.widthAnchor.constraint(equalToConstant: 7), joinDot.heightAnchor.constraint(equalToConstant: 7)])
+        joinStatus.font = UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        joinStatus.adjustsFontForContentSizeCategory = true
+        joinStatus.adjustsFontSizeToFitWidth = true
+        joinStatus.minimumScaleFactor = 0.8
+        let joinLine = UIStackView(arrangedSubviews: [joinDot, joinStatus])
+        joinLine.spacing = 5
+        joinLine.alignment = .center
+        joinButton.addTarget(self, action: #selector(tappedJoin), for: .touchUpInside)
+        joinButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        joinErrorLabel.font = .preferredFont(forTextStyle: .caption1)
+        joinErrorLabel.adjustsFontForContentSizeCategory = true
+        joinErrorLabel.textColor = .systemRed
+        joinErrorLabel.numberOfLines = 0
+        [joinLine, joinButton, joinErrorLabel].forEach(joinRow.addArrangedSubview)
+        joinRow.axis = .vertical
+        joinRow.spacing = 7
+
         // The badge stays at the far right of the FIRST title line.
         // If the name wraps onto a second line, the badge remains fixed.
         let titleSpacer = UIView()
@@ -729,7 +802,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
 
         // The time detail follows the title immediately: second row for a
         // short title, third row when it takes two lines.
-        let info = UIStackView(arrangedSubviews: [titleRow, statusLabel])
+        let info = UIStackView(arrangedSubviews: [titleRow, statusLabel, joinRow])
         info.axis = .vertical
         info.spacing = 7
         info.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -782,7 +855,8 @@ private final class LegacyRoomCardCell: UITableViewCell {
 
     func configure(room: MeetingRoom, bookings: [MeetingBooking], day: Date, now: Date,
                    onSchedule: @escaping () -> Void, onBook: @escaping () -> Void,
-                   onMoveUp: (() -> Void)?, onMoveDown: (() -> Void)?, onJoin: ((MeetingBooking, @escaping () -> Void) -> Void)? = nil) {
+                   onMoveUp: (() -> Void)?, onMoveDown: (() -> Void)?,
+                   joinErrors: [String: String] = [:], onJoin: ((MeetingBooking, @escaping () -> Void) -> Void)? = nil) {
         self.onSchedule = onSchedule
         self.onBook = onBook
         self.onMoveUp = onMoveUp
@@ -798,12 +872,22 @@ private final class LegacyRoomCardCell: UITableViewCell {
 
         nameLabel.text = room.name
         statusLabel.text = status.text
+        statusLabel.isHidden = joinable != nil
+        joinRow.isHidden = joinable == nil
+        joinStatus.text = status.text
+        let joinError = joinable.flatMap { joinErrors[$0.id] }
+        joinErrorLabel.text = joinError
+        joinErrorLabel.isHidden = joinError == nil
         chipLabel.text = room.online ? "Trực tuyến" : available ? "Trống" : "Đang họp"
-        accessibilityLabel = "\(room.name), \(available ? "Trống" : "Đang họp"), \(status.text)"
+        accessibilityLabel = ["\(room.name), \(available ? "Trống" : "Đang họp"), \(status.text)", joinError]
+            .compactMap { $0 }
+            .joined(separator: ", ")
         // One VoiceOver item per card; its actions are the card's controls.
-        var actions = [
-            UIAccessibilityCustomAction(name: actionTitle) { [weak self] _ in self?.tappedAction(); return true },
-        ]
+        var actions: [UIAccessibilityCustomAction] = []
+        if joinable != nil {
+            actions.append(UIAccessibilityCustomAction(name: "Tham gia ngay") { [weak self] _ in self?.tappedJoin(); return true })
+        }
+        actions.append(UIAccessibilityCustomAction(name: actionTitle) { [weak self] _ in self?.tappedAction(); return true })
         if available {
             actions.append(UIAccessibilityCustomAction(name: "Xem lịch") { [weak self] _ in self?.onSchedule(); return true })
         }
@@ -812,7 +896,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
         accessibilityCustomActions = actions
 
         var configuration = UIButton.Configuration.filled()
-        configuration.image = UIImage(systemName: joinable != nil ? "video.fill" : available ? "calendar.badge.plus" : "calendar",
+        configuration.image = UIImage(systemName: available ? "calendar.badge.plus" : "calendar",
                                       withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .medium))
         configuration.imagePadding = 7
         configuration.attributedTitle = AttributedString(actionTitle, attributes: AttributeContainer([
@@ -821,7 +905,7 @@ private final class LegacyRoomCardCell: UITableViewCell {
         configuration.cornerStyle = .fixed
         configuration.background.cornerRadius = 12
         actionButton.configuration = configuration
-        // A reused cell: no spinner left over from another room.
+        // A reused cell: no "Đang vào…" left over from another room.
         setJoining(joinable != nil && OnlineMeetingLauncher.isJoining)
         applyColors()
         loadPhoto(room)
@@ -835,17 +919,33 @@ private final class LegacyRoomCardCell: UITableViewCell {
         card.layer.shadowOpacity = dark ? 0.24 : 0.05
         card.layer.shadowRadius = dark ? 14 : 8
         card.layer.shadowOffset = CGSize(width: 0, height: dark ? 6 : 3)
-        let statusColor: UIColor = joinable != nil ? .systemGreen : isOnline ? .systemBlue : available ? .systemGreen : .systemRed
+        // Blue marks the online room's type, also with a meeting to join.
+        let statusColor: UIColor = isOnline ? .systemBlue : available ? .systemGreen : .systemRed
         chipDot.backgroundColor = statusColor
         chip.backgroundColor = statusColor.withAlphaComponent(0.12)
         chipLabel.textColor = UIColor(AppTheme.text(Color(statusColor), chipAlpha: 0.12))
         statusLabel.textColor = UIColor(AppTheme.text(Color(statusColor)))
-        actionButton.configuration?.baseBackgroundColor = joinable != nil
-            ? UIColor(red: 0.09, green: 0.66, blue: 0.34, alpha: 1)
-            : available
+        joinStatus.textColor = UIColor(AppTheme.text(Color(Self.joinGreen)))
+        actionButton.configuration?.baseBackgroundColor = available
             ? .systemRed
             : (dark ? UIColor.white.withAlphaComponent(0.12) : UIColor.black.withAlphaComponent(0.07))
         actionButton.configuration?.baseForegroundColor = available ? .white : .label
+    }
+
+    /// The card alone, rounded, for the long-press preview.
+    func cardPreview() -> UITargetedPreview {
+        let parameters = UIPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: card.bounds, cornerRadius: card.layer.cornerRadius)
+        parameters.backgroundColor = .clear
+        return UITargetedPreview(view: card, parameters: parameters)
+    }
+
+    /// The lifted card while dragging, in the cell's coordinates.
+    func cardDragParameters() -> UIDragPreviewParameters {
+        let parameters = UIDragPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: card.convert(card.bounds, to: self), cornerRadius: card.layer.cornerRadius)
+        parameters.backgroundColor = .clear
+        return parameters
     }
 
     private func loadPhoto(_ room: MeetingRoom) {
@@ -867,27 +967,40 @@ private final class LegacyRoomCardCell: UITableViewCell {
     }
 
     private var actionTitle: String {
-        if joinable != nil { return "Tham gia ngay" }
         if isOnline { return "Đặt lịch họp" }
         return available ? "Đặt phòng" : "Xem lịch"
     }
 
     @objc private func tappedAction() {
-        if let joinable, let onJoin {
-            // "Tham gia ngay" once: disabled with a spinner until the join is done.
-            guard !joiningMeeting, !OnlineMeetingLauncher.isJoining else { return }
-            setJoining(true)
-            return onJoin(joinable) { [weak self] in self?.setJoining(false) }
-        }
         available ? onBook() : onSchedule()
+    }
+
+    @objc private func tappedJoin() {
+        guard let joinable, let onJoin else { return }
+        // "Tham gia ngay" once: "Đang vào…" until the join is done.
+        guard !joiningMeeting, !OnlineMeetingLauncher.isJoining else { return }
+        setJoining(true)
+        onJoin(joinable) { [weak self] in self?.setJoining(false) }
     }
 
     private var joiningMeeting = false
 
     private func setJoining(_ joining: Bool) {
         joiningMeeting = joining
-        actionButton.isEnabled = !joining
-        actionButton.configuration?.showsActivityIndicator = joining
+        var configuration = UIButton.Configuration.filled()
+        configuration.baseBackgroundColor = Self.joinGreen
+        configuration.baseForegroundColor = .white
+        configuration.image = UIImage(systemName: "video.fill", withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline).applying(UIImage.SymbolConfiguration(weight: .bold)))
+        configuration.imagePadding = 6
+        configuration.attributedTitle = AttributedString(joining ? "Đang vào…" : "Tham gia ngay", attributes: AttributeContainer([
+            .font: UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.bold),
+        ]))
+        configuration.titleLineBreakMode = .byTruncatingTail
+        configuration.cornerStyle = .fixed
+        configuration.background.cornerRadius = 10
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+        joinButton.configuration = configuration
+        joinButton.accessibilityTraits = joining ? [.button, .notEnabled] : .button
     }
     @objc private func tappedInfo() { onSchedule() }
 }
@@ -970,16 +1083,13 @@ private final class LegacyMeetingScheduleController: UIViewController {
         // The green "+" floats over the timeline, as on iOS 18.
         let book = UIButton(type: .system)
         var configuration = UIButton.Configuration.filled()
-        configuration.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(textStyle: .title2).applying(UIImage.SymbolConfiguration(weight: .bold)))
+        // Apple's prominent circle button, no shadow, as on iOS 18+.
+        configuration.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(textStyle: .title3).applying(UIImage.SymbolConfiguration(weight: .bold)))
         configuration.baseBackgroundColor = .systemGreen
         configuration.baseForegroundColor = .white
         configuration.cornerStyle = .capsule
         book.configuration = configuration
         book.accessibilityLabel = "Đặt phòng \(room.name)"
-        book.layer.shadowColor = UIColor.black.cgColor
-        book.layer.shadowOpacity = 0.2
-        book.layer.shadowRadius = 8
-        book.layer.shadowOffset = CGSize(width: 0, height: 4)
         book.addTarget(self, action: #selector(bookRoom), for: .touchUpInside)
         book.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(book)
@@ -1151,7 +1261,9 @@ private final class LegacyMeetingTimelineView: UIView {
         lanesView.clipsToBounds = true
         addSubview(lanesView)
         nowLine.backgroundColor = .systemRed
-        nowLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .bold)
+        // .caption2.bold().monospacedDigit(), following the text size.
+        nowLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 11, weight: .bold))
+        nowLabel.adjustsFontForContentSizeCategory = true
         nowLabel.textColor = .white
         nowLabel.backgroundColor = .systemRed
         nowLabel.textAlignment = .center
@@ -1392,13 +1504,15 @@ private final class LegacyTimelineLabel: UIControl {
 
         let time = UILabel()
         time.text = range
-        time.font = .monospacedSystemFont(ofSize: 9, weight: .medium)
+        // Proportional text with fixed-width digits (.monospacedDigit()).
+        time.font = .monospacedDigitSystemFont(ofSize: 9, weight: .medium)
         time.textColor = style.meta
         time.setContentCompressionResistancePriority(.required, for: .horizontal)
         time.setContentHuggingPriority(.required, for: .horizontal)
 
+        // 7 pt plus the SwiftUI label's Spacer(minLength: 2).
         let row = UIStackView(arrangedSubviews: [title, time])
-        row.spacing = 7
+        row.spacing = 9
         row.alignment = .center
         row.isUserInteractionEnabled = false
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -1421,10 +1535,7 @@ private final class LegacyTimelineLabel: UIControl {
         super.layoutSubviews()
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
     }
-
-    override var isHighlighted: Bool {
-        didSet { alpha = isHighlighted ? 0.7 : 1 }
-    }
+    // No dimming on touch: the iOS 18+ label is a plain tap target.
 }
 
 /// The booking form of iOS 18+ (`MeetingBookingSheet`) rebuilt in UIKit for
@@ -2472,6 +2583,10 @@ private final class LegacyMeetingDetailController: UIViewController {
     private var isSubmittingControl = false
     private var controlAction: String?
     private var controlError: String?
+    /// "Tham gia họp trực tuyến": on its way, and the last failure (shown
+    /// under the button as on iOS 18+; it was an alert).
+    private var isJoining = false
+    private var joinError: String?
     private var cancellable: AnyCancellable?
     private let scroll = UIScrollView()
     private let content = UIStackView()
@@ -2580,7 +2695,12 @@ private final class LegacyMeetingDetailController: UIViewController {
         statusTimer?.invalidate()
         statusTimer = nil
         let now = Date()
-        guard let next = [current.startDate, current.endDate].compactMap({ $0 }).filter({ $0 > now }).min() else { return }
+        var moments = [current.startDate, current.endDate]
+        if displayedRoom.online, let start = current.startDate {
+            // "Tham gia" opens 15 minutes early and goes after the longest meeting.
+            moments += [start.addingTimeInterval(-OnlineMeetingRules.joinEarly), start.addingTimeInterval(OnlineMeetingRules.maxDuration)]
+        }
+        guard let next = moments.compactMap({ $0 }).filter({ $0 > now }).min() else { return }
         let timer = Timer(fire: next.addingTimeInterval(0.5), interval: 0, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.render() }
         }
@@ -2677,29 +2797,8 @@ private final class LegacyMeetingDetailController: UIViewController {
             content.addArrangedSubview(loading)
         }
 
-        if displayedRoom.online, current.status != "cancelled", let start = current.startDate, !meetingEnded {
-            content.addArrangedSubview(OnlineMeetingJoinUI.button(
-                session: session, bookingID: current.id, title: current.title.isEmpty ? displayedRoom.name : current.title,
-                start: start, endedAt: current.endedAt ?? details?.endedAt, from: self
-            ))
-        }
-
-        if let details, displayedRoom.online, !isLimitedViewer, let invite = inviteShareCard(details) {
-            content.addArrangedSubview(invite)
-        }
-
-        if let details, displayedRoom.online, !isLimitedViewer, let entries = details.attendance,
-           let attendance = MeetingAttendanceCard.make(entries: entries, accent: accent) {
-            content.addArrangedSubview(attendance)
-        }
-
-        if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
-            let minutes = minutesCard ?? MeetingMinutesCardView(session: session, bookingID: details.id, accent: accent)
-            minutesCard = minutes
-            content.addArrangedSubview(minutes)
-            minutes.start()
-        }
-
+        // The organiser's controls, or "Hủy lịch" before the start: right
+        // after the people, before joining and inviting (iOS 18+ order).
         if canShowMeetingControls { content.addArrangedSubview(controlCard()) }
 
         if canCancel {
@@ -2716,6 +2815,27 @@ private final class LegacyMeetingDetailController: UIViewController {
             cancel.isEnabled = !isCancelling
             cancel.addAction(UIAction { [weak self] _ in self?.confirmCancel() }, for: .touchUpInside)
             content.addArrangedSubview(cancel)
+        }
+
+        if displayedRoom.online, current.status != "cancelled", let start = current.startDate,
+           let join = joinSection(start: start, endedAt: current.endedAt ?? details?.endedAt) {
+            content.addArrangedSubview(join)
+        }
+
+        if let details, displayedRoom.online, !isLimitedViewer, let invite = inviteShareCard(details) {
+            content.addArrangedSubview(invite)
+        }
+
+        if let details, displayedRoom.online, !isLimitedViewer, let entries = details.attendance,
+           let attendance = MeetingAttendanceCard.make(entries: entries, accent: accent) {
+            content.addArrangedSubview(attendance)
+        }
+
+        if let details, MeetingMinutesText.showsSection(isOnlineRoom: displayedRoom.online, minutesStatus: details.minutesStatus) {
+            let minutes = minutesCard ?? MeetingMinutesCardView(session: session, bookingID: details.id, accent: accent)
+            minutesCard = minutes
+            content.addArrangedSubview(minutes)
+            minutes.start()
         }
 
         let footer = label("Thông tin được đồng bộ theo thời gian thực.", style: .caption1, color: .secondaryLabel)
@@ -2786,6 +2906,63 @@ private final class LegacyMeetingDetailController: UIViewController {
         return card("Mời và chia sẻ", icon: "person.badge.plus", rows)
     }
 
+    /// "Tham gia họp trực tuyến" as JoinOnlineMeetingButton (iOS 18+): why
+    /// it cannot open yet in grey under it, the last join failure in red
+    /// (always shown; it was an alert). Gone once the meeting has ended or
+    /// after `OnlineMeetingRules.maxDuration`.
+    private func joinSection(start: Date, endedAt: String?) -> UIView? {
+        let now = Date()
+        guard endedAt == nil, now < start.addingTimeInterval(OnlineMeetingRules.maxDuration) else { return nil }
+        let reason = OnlineMeetingRules.blockReason(start: start, endedAt: endedAt, now: now)
+        var configuration = UIButton.Configuration.filled()
+        configuration.baseBackgroundColor = UIColor(red: 0.09, green: 0.66, blue: 0.34, alpha: 1)
+        configuration.image = UIImage(systemName: "video.fill")
+        configuration.imagePadding = 8
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 12)
+        var text = AttributedString(isJoining ? "Đang vào cuộc họp…" : "Tham gia họp trực tuyến")
+        text.font = .preferredFont(forTextStyle: .headline)
+        configuration.attributedTitle = text
+        let button = UIButton(configuration: configuration)
+        button.isEnabled = !isJoining
+        button.addAction(UIAction { [weak self] _ in self?.join(start: start, endedAt: endedAt) }, for: .touchUpInside)
+        var rows: [UIView] = [button]
+        if let reason {
+            let why = label(reason, style: .caption1, color: .secondaryLabel)
+            why.textAlignment = .center
+            rows.append(why)
+        }
+        if let joinError, joinError != reason {
+            let failure = label(joinError, style: .caption1, color: .systemRed)
+            failure.textAlignment = .center
+            rows.append(failure)
+        }
+        let stack = UIStackView(arrangedSubviews: rows)
+        stack.axis = .vertical
+        stack.spacing = 6
+        return stack
+    }
+
+    private func join(start: Date, endedAt: String?) {
+        if let reason = OnlineMeetingRules.blockReason(start: start, endedAt: endedAt) {
+            // Already written under the button.
+            joinError = reason
+            render()
+            return
+        }
+        guard !isJoining else { return }
+        isJoining = true
+        render()
+        let bookingID = current.id
+        let title = current.title.isEmpty ? displayedRoom.name : current.title
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let failure = await OnlineMeetingLauncher.join(session: session, bookingID: bookingID, title: title)
+            isJoining = false
+            joinError = failure
+            render()
+        }
+    }
+
     /// After "Mời thêm người": the participants with the new people.
     private func reloadDetails() {
         Task { @MainActor [weak self] in
@@ -2825,7 +3002,20 @@ private final class LegacyMeetingDetailController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 15
         stack.translatesAutoresizingMaskIntoConstraints = false
-        let hero = LegacyGradientView(colors: [accent.withAlphaComponent(0.18), .secondarySystemBackground], diagonal: true)
+        // The accent at 18 % over the card colour, opaque: a gradient from a
+        // translucent colour drew the middle much greener than iOS 18+.
+        let tint = accent
+        let start = UIColor { traits in
+            let base = UIColor.secondarySystemBackground.resolvedColor(with: traits)
+            let top = tint.resolvedColor(with: traits)
+            var (r1, g1, b1, a1): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            var (r2, g2, b2, a2): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            base.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+            top.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+            let amount: CGFloat = 0.18
+            return UIColor(red: r1 + (r2 - r1) * amount, green: g1 + (g2 - g1) * amount, blue: b1 + (b2 - b1) * amount, alpha: 1)
+        }
+        let hero = LegacyGradientView(colors: [start, .secondarySystemBackground], diagonal: true)
         hero.layer.cornerRadius = 26
         hero.layer.cornerCurve = .continuous
         hero.clipsToBounds = true
@@ -2886,10 +3076,14 @@ private final class LegacyMeetingDetailController: UIViewController {
                     Task { await self?.submitMeetingControl("extend") }
                 })
             } else {
-                let unavailable = iconLabel("Gia hạn không khả dụng", icon: "clock.badge.exclamationmark", style: .body, color: .secondaryLabel)
-                let centred = UIStackView(arrangedSubviews: [UIView(), unavailable, UIView()])
-                centred.distribution = .equalCentering
-                rows.append(centred)
+                // Apple's bordered button, disabled, kept so the organiser sees why.
+                var configuration = UIButton.Configuration.gray()
+                configuration.image = UIImage(systemName: "clock.badge.exclamationmark")
+                configuration.imagePadding = 6
+                configuration.title = "Gia hạn không khả dụng"
+                let unavailable = UIButton(configuration: configuration)
+                unavailable.isEnabled = false
+                rows.append(unavailable)
                 rows.append(label(extensionBlockMessage, style: .caption1, weight: .semibold, color: .systemRed))
             }
             let ending = isSubmittingControl && controlAction == "end"
@@ -3204,23 +3398,36 @@ private final class LegacyMyMeetingsController: UIViewController {
         }
     }
 
+    /// At least 250 pt plus 20 pt of padding on a rounded card, as iOS 18+.
     private func emptyState() -> UIView {
-        guard #available(iOS 17.0, *) else {
-            return LegacyEmptyState.make(
-                systemImage: "calendar.badge.exclamationmark",
-                text: showsUpcoming ? "Chưa có lịch sắp tới" : "Chưa có lịch đã qua"
-            )
+        let text = showsUpcoming ? "Chưa có lịch sắp tới" : "Chưa có lịch đã qua"
+        let empty: UIView
+        if #available(iOS 17.0, *) {
+            var configuration = UIContentUnavailableConfiguration.empty()
+            configuration.image = UIImage(systemName: "calendar.badge.exclamationmark")
+            configuration.text = text
+            empty = UIContentUnavailableView(configuration: configuration)
+        } else {
+            empty = LegacyEmptyState.make(systemImage: "calendar.badge.exclamationmark", text: text)
         }
-        var configuration = UIContentUnavailableConfiguration.empty()
-        configuration.image = UIImage(systemName: "calendar.badge.exclamationmark")
-        configuration.text = showsUpcoming ? "Chưa có lịch sắp tới" : "Chưa có lịch đã qua"
-        let empty = UIContentUnavailableView(configuration: configuration)
-        empty.backgroundColor = .systemBackground
-        empty.layer.cornerRadius = 22
-        empty.layer.cornerCurve = .continuous
-        empty.clipsToBounds = true
         empty.heightAnchor.constraint(greaterThanOrEqualToConstant: 250).isActive = true
-        return empty
+        let preferred = empty.heightAnchor.constraint(equalToConstant: 250)
+        preferred.priority = .defaultLow
+        preferred.isActive = true
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        card.addSubview(empty)
+        NSLayoutConstraint.activate([
+            empty.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            empty.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+            empty.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            empty.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+        ])
+        return card
     }
 
     private func open(_ meeting: MeetingBooking) {
@@ -3242,7 +3449,10 @@ private final class LegacyMyMeetingsController: UIViewController {
                     empty.leadingAnchor.constraint(greaterThanOrEqualTo: missing.view.leadingAnchor, constant: 24),
                 ])
             }
-            LegacyMeetingUI.presentSheet(missing, from: self)
+            // Only the message, no empty navigation bar (as iOS 18+).
+            missing.modalPresentationStyle = .pageSheet
+            missing.sheetPresentationController?.detents = [.large()]
+            present(missing, animated: true)
             return
         }
         LegacyMeetingUI.presentSheet(LegacyMeetingDetailController(session: session, room: room, meeting: meeting), from: self)
@@ -3411,28 +3621,45 @@ private final class LegacySheetNavigationController: UINavigationController {
 }
 
 /// iOS 16 stand-in for UIContentUnavailableView: a symbol over a line of text.
+@MainActor
 enum LegacyEmptyState {
+    /// The symbol over a bold title, centred in the space it is given (the
+    /// image used to stretch to fill the 250 pt card).
     static func make(systemImage: String, text: String) -> UIView {
         let image = UIImageView(image: UIImage(systemName: systemImage))
         image.tintColor = .secondaryLabel
-        image.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 40)
+        image.contentMode = .center
+        image.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 36)
+        image.setContentHuggingPriority(.required, for: .vertical)
         let label = UILabel()
         label.text = text
-        label.font = .preferredFont(forTextStyle: .headline)
-        label.textColor = .secondaryLabel
+        label.font = LegacyMeetingUI.boldFont(.title3)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label
         label.numberOfLines = 0
         label.textAlignment = .center
+        label.setContentHuggingPriority(.required, for: .vertical)
         let stack = UIStackView(arrangedSubviews: [image, label])
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 10
-        stack.backgroundColor = .systemBackground
-        stack.layer.cornerRadius = 22
-        stack.layer.cornerCurve = .continuous
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 32, left: 20, bottom: 32, right: 20)
-        stack.heightAnchor.constraint(greaterThanOrEqualToConstant: 250).isActive = true
-        return stack
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let box = UIView()
+        box.backgroundColor = .systemBackground
+        box.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: box.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: box.bottomAnchor, constant: -12),
+        ])
+        box.heightAnchor.constraint(greaterThanOrEqualToConstant: 250).isActive = true
+        // 250 pt unless the text needs more (large text sizes).
+        let preferred = box.heightAnchor.constraint(equalToConstant: 250)
+        preferred.priority = .defaultLow
+        preferred.isActive = true
+        return box
     }
 }
 
@@ -3609,6 +3836,252 @@ enum MeetingBookingPreview {
                 submit()
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 await shoot(host)
+            }
+            RequestFormPreview.mark("done")
+        }
+    }
+}
+#endif
+
+#if DEBUG
+// MARK: - Meeting-rooms screenshots (DEBUG only)
+
+/// Screenshots of the meeting-rooms screens other than the booking form, on
+/// iOS 16, 17 and 27 (.github/workflows/ios-request-forms.yml, screens:
+/// rooms). Launch argument `-UITestMeetingRoomsPreview <kind>` opens the
+/// screen as the app does (SwiftUI on iOS 18+, the UIKit controllers here on
+/// 16/17) with made-up rooms, bookings and people: no sign-in, no network.
+/// Every action that would reach the server (schedule, details, join,
+/// cancel, extend, end, invite, guest link) refuses in `SessionStore` before
+/// any request while `isActive`. Kinds:
+/// - `list`: the room list (two rooms, "Họp trực tuyến" with your meeting
+///   open to join now); `list-join`: the same after "Tham gia ngay"
+///   (refused, so the join error shows); `list-error`: the load failure;
+/// - `schedule`: a room's day with several meetings and the "now" line;
+/// - `detail-online`: your online meeting running now (controls, join,
+///   invite, attendance); `detail-join`: the same after "Tham gia họp trực
+///   tuyến" (refused); `detail-office`: your room meeting later today
+///   ("Hủy lịch"); `detail-extend`: your room meeting running now with the
+///   next one right after it ("Gia hạn không khả dụng");
+/// - `mine`, `mine-past`, `mine-empty`: "Lịch của tôi" on "Sắp tới", on
+///   "Đã qua", and with no meetings of yours.
+/// Same marker-file handshake as `RequestFormPreview`.
+@MainActor
+enum MeetingRoomsPreview {
+    static let kinds = [
+        "list", "list-join", "list-error", "schedule", "detail-online", "detail-join",
+        "detail-office", "detail-extend", "mine", "mine-past", "mine-empty",
+    ]
+    /// True while the preview runs: nothing reaches the server.
+    static var isActive = false
+    /// Made-up details by booking id (`SessionStore.meetingBookingDetails`).
+    static var details: [String: MeetingBookingDetails] = [:]
+    /// iOS 18+: the SwiftUI join button's own action, set as it appears.
+    static var join: (() -> Void)?
+    /// iOS 18+: "Lịch của tôi" opens on "Đã qua" (kind `mine-past`).
+    static var startsWithPast = false
+    /// What every refused server action returns in the preview.
+    static let refusal = "Bản xem trước: không gửi lên máy chủ."
+    static let joinRefusal = "Bản xem trước: không vào cuộc họp."
+
+    static func present(kindName: String, session: SessionStore, presenter: UIViewController) {
+        guard kinds.contains(kindName) else { return }
+        isActive = true
+        startsWithPast = kindName == "mine-past"
+        let seeded = seed(session: session, failed: kindName == "list-error", noneMine: kindName == "mine-empty")
+        let today = Date()
+        func sheet(_ view: AnyView) {
+            let host = UIHostingController(rootView: view)
+            host.modalPresentationStyle = .pageSheet
+            presenter.present(host, animated: false)
+        }
+        switch kindName {
+        case "list", "list-join", "list-error":
+            let controller: UIViewController
+            if #available(iOS 18.0, *) {
+                controller = UIHostingController(rootView: AnyView(MeetingRoomsView(isActive: true).sessionEnvironment(session)))
+            } else {
+                controller = UINavigationController(rootViewController: LegacyMeetingRoomsController(session: session))
+            }
+            controller.modalPresentationStyle = .fullScreen
+            presenter.present(controller, animated: false)
+        case "schedule":
+            if #available(iOS 18.0, *) {
+                sheet(AnyView(MeetingRoomScheduleSheet(room: seeded.room, day: today).sessionEnvironment(session)))
+            } else {
+                LegacyMeetingUI.presentSheet(LegacyMeetingScheduleController(session: session, room: seeded.room, day: today), from: presenter, largeTitles: true)
+            }
+        case "detail-online", "detail-join", "detail-office", "detail-extend":
+            let pick = kindName == "detail-office" ? seeded.later : kindName == "detail-extend" ? seeded.running : seeded.online
+            if #available(iOS 18.0, *) {
+                sheet(AnyView(MeetingBookingDetailSheet(booking: pick.booking, room: pick.room).sessionEnvironment(session)))
+            } else {
+                LegacyMeetingUI.presentSheet(LegacyMeetingDetailController(session: session, room: pick.room, meeting: pick.booking), from: presenter)
+            }
+        default:
+            if #available(iOS 18.0, *) {
+                sheet(AnyView(MyMeetingsSheet(day: today).sessionEnvironment(session)))
+            } else {
+                LegacyMeetingUI.presentSheet(LegacyMyMeetingsController(session: session, day: today), from: presenter)
+            }
+        }
+        runShots(presenter: presenter, kind: kindName)
+    }
+
+    private typealias Pick = (booking: MeetingBooking, room: MeetingRoom)
+
+    /// Rooms, today's bookings around now and their details, all made up.
+    private static func seed(session: SessionStore, failed: Bool, noneMine: Bool) -> (room: MeetingRoom, online: Pick, later: Pick, running: Pick) {
+        func room(_ json: String) -> MeetingRoom {
+            // Fixed literals below: decoding cannot fail.
+            try! JSONDecoder().decode(MeetingRoom.self, from: Data(json.utf8))
+        }
+        let floor = room(#"{"id":"preview-floor2","name":"Phòng họp tầng 2","location":"Trụ sở chính","imageUrl":"","capacity":10,"equipment":["Tivi","Bảng trắng"],"active":true,"online":false}"#)
+        let hall = room(#"{"id":"preview-hall","name":"Phòng họp lớn","location":"Trụ sở chính · Tầng 5","imageUrl":"","capacity":30,"equipment":["Máy chiếu","Micro"],"active":true,"online":false}"#)
+        let online = room(#"{"id":"preview-online","name":"Họp trực tuyến","location":"","imageUrl":"","capacity":50,"equipment":[],"active":true,"online":true}"#)
+
+        // Minutes from now, on a 5-minute grid.
+        let step: TimeInterval = 300
+        let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / step).rounded(.down) * step)
+        func at(_ minutes: Double) -> String { VietnamTime.iso8601String(from: now.addingTimeInterval(minutes * 60)) }
+        func booking(_ id: String, _ room: MeetingRoom, _ start: Double, _ end: Double, _ title: String, people: Int,
+                     mine: Bool, owner: Bool, organizer: String?, endedAt: String? = nil) -> MeetingBooking {
+            let isMine = mine && !noneMine
+            return MeetingBooking(
+                id: id, roomId: room.id, startsAt: at(start), endsAt: at(end), title: title, attendeeCount: people,
+                status: "confirmed", isMine: isMine, isOwner: isMine && owner, organizerName: organizer,
+                canJoin: room.online ? isMine : nil, endedAt: endedAt
+            )
+        }
+        let me = "Nguyễn Văn An"
+        let past = booking("preview-b1", floor, -150, -90, "Giao ban phòng Kinh doanh", people: 6, mine: true, owner: false, organizer: "Trần Thị Bình")
+        let running = booking("preview-b2", floor, -25, 20, "Họp dự án kho mới", people: 5, mine: true, owner: true, organizer: me)
+        let next = booking("preview-b3", floor, 20, 60, "Phỏng vấn ứng viên", people: 3, mine: false, owner: false, organizer: "Lê Hoàng Cường")
+        // Someone else's private booking: no id, no title.
+        let hidden = booking("", floor, 90, 120, "", people: 2, mine: false, owner: false, organizer: nil)
+        let training = booking("preview-b5", floor, 150, 210, "Đào tạo nội bộ", people: 8, mine: true, owner: false, organizer: "Phạm Thu Dung")
+        let later = booking("preview-b6", hall, 60, 120, "Họp khách hàng", people: 4, mine: true, owner: true, organizer: me)
+        let live = booking("preview-b7", online, -10, 50, "Nội bộ · Giao ban trực tuyến", people: 4, mine: true, owner: true, organizer: me)
+        let ended = booking("preview-b8", online, -240, -180, "Đào tạo sản phẩm", people: 12, mine: true, owner: false,
+                            organizer: "Hoàng Minh Đức", endedAt: at(-185))
+        let bookings = [past, running, next, hidden, training, later, live, ended]
+
+        func person(_ name: String, _ code: String, _ department: String, _ job: String?) -> MeetingBookingPerson {
+            MeetingBookingPerson(id: "preview-\(code)", fullName: name, employeeCode: code, department: department, jobTitle: job)
+        }
+        let people = [
+            person(me, "NV001", "Kinh doanh", "Trưởng phòng"),
+            person("Trần Thị Bình", "NV002", "Kinh doanh", "Nhân viên"),
+            person("Lê Hoàng Cường", "NV003", "Hành chính - Nhân sự", "Chuyên viên"),
+            person("Phạm Thu Dung", "NV004", "Kỹ thuật", "Kỹ sư"),
+            person("Hoàng Minh Đức", "NV005", "Kỹ thuật", nil),
+        ]
+        let iso = ISO8601DateFormatter()
+        let attendance = [
+            MeetingAttendanceEntry(identity: "preview-1", name: me, joinedAt: iso.string(from: now.addingTimeInterval(-540)), leftAt: nil, seconds: 540),
+            MeetingAttendanceEntry(identity: "preview-2", name: "Trần Thị Bình", joinedAt: iso.string(from: now.addingTimeInterval(-480)), leftAt: nil, seconds: 480),
+        ]
+        var details: [String: MeetingBookingDetails] = [:]
+        for item in bookings where !item.id.isEmpty {
+            let place = [floor, hall, online].first { $0.id == item.roomId } ?? floor
+            let organiser = people.first { $0.fullName == item.organizerName } ?? people[0]
+            let invited = people.filter { $0.id != organiser.id }.prefix(3)
+            details[item.id] = MeetingBookingDetails(
+                id: item.id, roomId: item.roomId, startsAt: item.startsAt, endsAt: item.endsAt, title: item.title,
+                attendeeCount: item.attendeeCount, status: item.status, room: place, employee: organiser,
+                participants: invited.map { MeetingBookingParticipant(id: "preview-p-\($0.employeeCode)", employee: $0) },
+                isLimitedViewer: false, endedAt: item.endedAt, minutesStatus: nil,
+                shareUrl: place.online ? "https://sukavinagroup.net/hop/\(item.id)" : nil,
+                canInvite: place.online && item.endedAt == nil ? true : nil,
+                attendance: item.id == live.id ? attendance : nil
+            )
+        }
+        self.details = details
+
+        let store = session.meetings
+        store.rooms = failed ? [] : [floor, hall, online]
+        store.replaceBookings(failed ? [] : bookings)
+        store.scheduleError = failed ? "Không thể kết nối đến máy chủ. Hãy kiểm tra Wi-Fi hoặc dữ liệu di động rồi thử lại." : nil
+        store.scheduleLoaded = !failed
+        return (floor, (live, online), (later, hall), (running, floor))
+    }
+
+    private static var page = 0
+
+    /// Marks page N ready and waits for the job's screenshot.
+    private static func shoot(_ host: UIViewController) async {
+        host.view.window?.endEditing(true)
+        RequestFormPreview.mark("ready-\(page)")
+        var waited = 0
+        while !RequestFormPreview.exists("next-\(page)") && waited < 400 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            waited += 1
+        }
+        page += 1
+    }
+
+    /// The UIKit button showing one of `titles` (the join buttons).
+    private static func button(titled titles: [String], in view: UIView) -> UIButton? {
+        if let button = view as? UIButton, !button.isHidden, button.isEnabled {
+            let texts: [String?] = [
+                button.configuration?.attributedTitle.map { String($0.characters) },
+                button.configuration?.title, button.titleLabel?.text, button.accessibilityLabel,
+            ]
+            if texts.contains(where: { text in text.map { titles.contains($0) } == true }) { return button }
+        }
+        for subview in view.subviews {
+            if let found = button(titled: titles, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func segmented(in view: UIView) -> UISegmentedControl? {
+        if let control = view as? UISegmentedControl { return control }
+        for subview in view.subviews {
+            if let found = segmented(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func runShots(presenter: UIViewController, kind: String) {
+        guard let markers = RequestFormPreview.markers else { return }
+        try? FileManager.default.removeItem(at: markers)
+        try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        page = 0
+        Task { @MainActor in
+            // The screen slides up and lays out.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let host = presenter.presentedViewController else {
+                RequestFormPreview.mark("done")
+                return
+            }
+            if kind.hasSuffix("-join") {
+                // The join button as tapped: the preview refuses the join.
+                if let join {
+                    join()
+                } else {
+                    button(titled: ["Tham gia ngay", "Tham gia họp trực tuyến"], in: host.view)?.sendActions(for: .touchUpInside)
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            // iOS 16/17: "Đã qua" as tapped (iOS 18+ opens on it, see startsWithPast).
+            if kind == "mine-past", !(host is UIHostingController<AnyView>), let filter = segmented(in: host.view) {
+                filter.selectedSegmentIndex = 1
+                filter.sendActions(for: .valueChanged)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            // The schedule opens centred on now: that one page.
+            let pages = kind == "schedule" ? 1 : 10
+            for _ in 0..<pages {
+                await shoot(host)
+                guard let scroll = RequestFormPreview.formScrollView(in: host.view) else { break }
+                let top = -scroll.adjustedContentInset.top
+                let bottom = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                if scroll.contentOffset.y >= bottom - 2 { break }
+                let step = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                let target = min(scroll.contentOffset.y + max(120, step * 0.8), bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
             }
             RequestFormPreview.mark("done")
         }
