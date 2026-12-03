@@ -264,34 +264,10 @@ struct JoinOnlineMeetingButton: View {
     }
 }
 
-/// The same button for the iOS 16/17 UIKit meeting detail.
+/// The meeting alerts of the UIKit screens. (The iOS 16/17 detail draws
+/// "Tham gia họp trực tuyến" itself: LegacyMeetingDetailController.)
 @MainActor
 enum OnlineMeetingJoinUI {
-    static func button(session: SessionStore, bookingID: String, title: String, start: Date, endedAt: String?, from controller: UIViewController) -> UIButton {
-        var configuration = UIButton.Configuration.filled()
-        configuration.baseBackgroundColor = UIColor(red: 0.09, green: 0.66, blue: 0.34, alpha: 1)
-        configuration.image = UIImage(systemName: "video.fill")
-        configuration.imagePadding = 8
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 12)
-        var text = AttributedString("Tham gia họp trực tuyến")
-        text.font = .preferredFont(forTextStyle: .headline)
-        configuration.attributedTitle = text
-        let button = UIButton(configuration: configuration)
-        button.addAction(UIAction { [weak controller, weak button] _ in
-            if let reason = OnlineMeetingRules.blockReason(start: start, endedAt: endedAt) {
-                controller?.present(alert(reason), animated: true)
-                return
-            }
-            button?.isEnabled = false
-            Task { @MainActor in
-                let failure = await OnlineMeetingLauncher.join(session: session, bookingID: bookingID, title: title)
-                button?.isEnabled = true
-                if let failure { controller?.present(alert(failure), animated: true) }
-            }
-        }, for: .touchUpInside)
-        return button
-    }
-
     static func alert(_ message: String) -> UIAlertController {
         let alert = UIAlertController(title: "Họp trực tuyến", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Đã hiểu", style: .default))
@@ -3806,7 +3782,15 @@ enum MeetingAttendanceCard {
         title.adjustsFontForContentSizeCategory = true
         title.textColor = accent
         title.numberOfLines = 0
-        let stack = UIStackView(arrangedSubviews: [title])
+        // Label(…, systemImage: "checklist") as the iOS 18+ section.
+        let icon = UIImageView(image: UIImage(systemName: "checklist", withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .medium).applying(UIImage.SymbolConfiguration(weight: .bold))))
+        icon.tintColor = accent
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [icon, title])
+        header.spacing = 7
+        header.alignment = .firstBaseline
+        let stack = UIStackView(arrangedSubviews: [header])
         stack.axis = .vertical
         stack.spacing = 12
         for row in rows {
