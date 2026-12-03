@@ -1910,7 +1910,7 @@ private final class LegacyMeetingBookingController: UIViewController, UITextFiel
             configuration.baseBackgroundColor = red
             configuration.baseForegroundColor = red
             configuration.image = UIImage(systemName: "person.3.fill")
-            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .subheadline)
+            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .small)
                 .applying(UIImage.SymbolConfiguration(weight: .semibold))
             configuration.imagePadding = 6
             // Apple's bordered button as iOS 26+ draws it: a capsule, the
