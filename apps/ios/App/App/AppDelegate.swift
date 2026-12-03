@@ -292,6 +292,13 @@ private final class NativeAppContainerViewController: UIViewController {
 
     private let session = SessionStore()
     private let notificationRouter: APNsNotificationRouter
+
+    #if DEBUG
+    /// Screenshots only: "Tạo đơn mới" over whatever is showing (signed out).
+    func presentRequestFormPreviewForUITests(kindName: String) {
+        RequestFormPreview.present(kindName: kindName, session: session, presenter: OnlineMeetingLauncher.topViewController() ?? self)
+    }
+    #endif
     private let launchLogger = Logger(subsystem: "net.sukavinagroup.user", category: "launch")
     private var stateObservation: AnyCancellable?
     private var profileObservation: AnyCancellable?
@@ -706,6 +713,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // UI tests: "Điểm danh" and "Mời khách ngoài công ty" with made-up data.
         if ProcessInfo.processInfo.arguments.contains("-UITestAttendancePreview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { OnlineMeetingLauncher.presentAttendancePreviewForUITests() }
+        }
+        // Screenshots: "Tạo đơn mới" with one request type (ios-request-forms.yml).
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-UITestRequestFormPreview"), index + 1 < arguments.count {
+            let kindName = arguments[index + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                (window.rootViewController as? NativeAppContainerViewController)?.presentRequestFormPreviewForUITests(kindName: kindName)
+            }
         }
         #endif
     }
