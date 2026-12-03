@@ -18,14 +18,21 @@ name: Ảnh đơn từ và đặt phòng iOS 16, 17, 27
 # LegacyMeetingRoomsUIKit.swift), same markers. The office and online kinds
 # end with "Xác nhận đặt phòng", which the preview refuses; what would have
 # been sent is printed here (payload.json, made-up data).
+#
+# screens: rooms shoots the other meeting-rooms screens (room list, a
+# room's day schedule, meeting details, "Lịch của tôi", join errors):
+# launch argument -UITestMeetingRoomsPreview <kind> (MeetingRoomsPreview in
+# LegacyMeetingRoomsUIKit.swift), same markers. Made-up rooms, bookings and
+# people; join, cancel, extend, end and invite refuse in the app before
+# any request.
 
 on:
   workflow_dispatch:
     inputs:
       screens:
-        description: 'forms = Tạo đơn mới, booking = đặt phòng họp'
+        description: 'forms = Tạo đơn mới, booking = đặt phòng họp, rooms = các màn phòng họp khác'
         type: choice
-        options: [forms, booking]
+        options: [forms, booking, rooms]
         default: forms
   push:
     branches: [request-form-shots]
@@ -75,7 +82,7 @@ jobs:
           retention-days: 1
 
   shots:
-    name: ${{ inputs.screens == 'booking' && 'Meeting booking' || 'Request forms' }} iOS ${{ matrix.ios }}
+    name: ${{ inputs.screens == 'booking' && 'Meeting booking' || inputs.screens == 'rooms' && 'Meeting rooms' || 'Request forms' }} iOS ${{ matrix.ios }}
     needs: app
     runs-on: ${{ matrix.runner }}
     # iOS 16 and 17 download their simulator runtime first.
@@ -120,6 +127,9 @@ jobs:
           if [ "${{ inputs.screens }}" = "booking" ]; then
             ARG=-UITestMeetingBookingPreview
             KINDS="office online office-invite online-invite office-pickers"
+          elif [ "${{ inputs.screens }}" = "rooms" ]; then
+            ARG=-UITestMeetingRoomsPreview
+            KINDS="list list-join list-error schedule detail-online detail-join detail-office detail-extend mine mine-past mine-empty"
           else
             ARG=-UITestRequestFormPreview
             # The order of the form's type grid.
@@ -172,7 +182,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           # Made-up data only (no sign-in, no server).
-          name: ${{ inputs.screens == 'booking' && 'meeting-booking' || 'request-forms' }}-ios${{ matrix.ios }}
+          name: ${{ inputs.screens == 'booking' && 'meeting-booking' || inputs.screens == 'rooms' && 'meeting-rooms' || 'request-forms' }}-ios${{ matrix.ios }}
           path: shots/*
           retention-days: 1
           if-no-files-found: ignore

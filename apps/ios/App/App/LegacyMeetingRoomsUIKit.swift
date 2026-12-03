@@ -3615,3 +3615,249 @@ enum MeetingBookingPreview {
     }
 }
 #endif
+
+#if DEBUG
+// MARK: - Meeting-rooms screenshots (DEBUG only)
+
+/// Screenshots of the meeting-rooms screens other than the booking form, on
+/// iOS 16, 17 and 27 (.github/workflows/ios-request-forms.yml, screens:
+/// rooms). Launch argument `-UITestMeetingRoomsPreview <kind>` opens the
+/// screen as the app does (SwiftUI on iOS 18+, the UIKit controllers here on
+/// 16/17) with made-up rooms, bookings and people: no sign-in, no network.
+/// Every action that would reach the server (schedule, details, join,
+/// cancel, extend, end, invite, guest link) refuses in `SessionStore` before
+/// any request while `isActive`. Kinds:
+/// - `list`: the room list (two rooms, "Họp trực tuyến" with your meeting
+///   open to join now); `list-join`: the same after "Tham gia ngay"
+///   (refused, so the join error shows); `list-error`: the load failure;
+/// - `schedule`: a room's day with several meetings and the "now" line;
+/// - `detail-online`: your online meeting running now (controls, join,
+///   invite, attendance); `detail-join`: the same after "Tham gia họp trực
+///   tuyến" (refused); `detail-office`: your room meeting later today
+///   ("Hủy lịch"); `detail-extend`: your room meeting running now with the
+///   next one right after it ("Gia hạn không khả dụng");
+/// - `mine`, `mine-past`, `mine-empty`: "Lịch của tôi" on "Sắp tới", on
+///   "Đã qua", and with no meetings of yours.
+/// Same marker-file handshake as `RequestFormPreview`.
+@MainActor
+enum MeetingRoomsPreview {
+    static let kinds = [
+        "list", "list-join", "list-error", "schedule", "detail-online", "detail-join",
+        "detail-office", "detail-extend", "mine", "mine-past", "mine-empty",
+    ]
+    /// True while the preview runs: nothing reaches the server.
+    static var isActive = false
+    /// Made-up details by booking id (`SessionStore.meetingBookingDetails`).
+    static var details: [String: MeetingBookingDetails] = [:]
+    /// iOS 18+: the SwiftUI join button's own action, set as it appears.
+    static var join: (() -> Void)?
+    /// iOS 18+: "Lịch của tôi" opens on "Đã qua" (kind `mine-past`).
+    static var startsWithPast = false
+    /// What every refused server action returns in the preview.
+    static let refusal = "Bản xem trước: không gửi lên máy chủ."
+    static let joinRefusal = "Bản xem trước: không vào cuộc họp."
+
+    static func present(kindName: String, session: SessionStore, presenter: UIViewController) {
+        guard kinds.contains(kindName) else { return }
+        isActive = true
+        startsWithPast = kindName == "mine-past"
+        let seeded = seed(session: session, failed: kindName == "list-error", noneMine: kindName == "mine-empty")
+        let today = Date()
+        func sheet(_ view: AnyView) {
+            let host = UIHostingController(rootView: view)
+            host.modalPresentationStyle = .pageSheet
+            presenter.present(host, animated: false)
+        }
+        switch kindName {
+        case "list", "list-join", "list-error":
+            let controller: UIViewController
+            if #available(iOS 18.0, *) {
+                controller = UIHostingController(rootView: AnyView(MeetingRoomsView(isActive: true).sessionEnvironment(session)))
+            } else {
+                controller = UINavigationController(rootViewController: LegacyMeetingRoomsController(session: session))
+            }
+            controller.modalPresentationStyle = .fullScreen
+            presenter.present(controller, animated: false)
+        case "schedule":
+            if #available(iOS 18.0, *) {
+                sheet(AnyView(MeetingRoomScheduleSheet(room: seeded.room, day: today).sessionEnvironment(session)))
+            } else {
+                LegacyMeetingUI.presentSheet(LegacyMeetingScheduleController(session: session, room: seeded.room, day: today), from: presenter, largeTitles: true)
+            }
+        case "detail-online", "detail-join", "detail-office", "detail-extend":
+            let pick = kindName == "detail-office" ? seeded.later : kindName == "detail-extend" ? seeded.running : seeded.online
+            if #available(iOS 18.0, *) {
+                sheet(AnyView(MeetingBookingDetailSheet(booking: pick.booking, room: pick.room).sessionEnvironment(session)))
+            } else {
+                LegacyMeetingUI.presentSheet(LegacyMeetingDetailController(session: session, room: pick.room, meeting: pick.booking), from: presenter)
+            }
+        default:
+            if #available(iOS 18.0, *) {
+                sheet(AnyView(MyMeetingsSheet(day: today).sessionEnvironment(session)))
+            } else {
+                LegacyMeetingUI.presentSheet(LegacyMyMeetingsController(session: session, day: today), from: presenter)
+            }
+        }
+        runShots(presenter: presenter, kind: kindName)
+    }
+
+    private typealias Pick = (booking: MeetingBooking, room: MeetingRoom)
+
+    /// Rooms, today's bookings around now and their details, all made up.
+    private static func seed(session: SessionStore, failed: Bool, noneMine: Bool) -> (room: MeetingRoom, online: Pick, later: Pick, running: Pick) {
+        func room(_ json: String) -> MeetingRoom {
+            // Fixed literals below: decoding cannot fail.
+            try! JSONDecoder().decode(MeetingRoom.self, from: Data(json.utf8))
+        }
+        let floor = room(#"{"id":"preview-floor2","name":"Phòng họp tầng 2","location":"Trụ sở chính","imageUrl":"","capacity":10,"equipment":["Tivi","Bảng trắng"],"active":true,"online":false}"#)
+        let hall = room(#"{"id":"preview-hall","name":"Phòng họp lớn","location":"Trụ sở chính · Tầng 5","imageUrl":"","capacity":30,"equipment":["Máy chiếu","Micro"],"active":true,"online":false}"#)
+        let online = room(#"{"id":"preview-online","name":"Họp trực tuyến","location":"","imageUrl":"","capacity":50,"equipment":[],"active":true,"online":true}"#)
+
+        // Minutes from now, on a 5-minute grid.
+        let step: TimeInterval = 300
+        let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / step).rounded(.down) * step)
+        func at(_ minutes: Double) -> String { VietnamTime.iso8601String(from: now.addingTimeInterval(minutes * 60)) }
+        func booking(_ id: String, _ room: MeetingRoom, _ start: Double, _ end: Double, _ title: String, people: Int,
+                     mine: Bool, owner: Bool, organizer: String?, endedAt: String? = nil) -> MeetingBooking {
+            let isMine = mine && !noneMine
+            return MeetingBooking(
+                id: id, roomId: room.id, startsAt: at(start), endsAt: at(end), title: title, attendeeCount: people,
+                status: "confirmed", isMine: isMine, isOwner: isMine && owner, organizerName: organizer,
+                canJoin: room.online ? isMine : nil, endedAt: endedAt
+            )
+        }
+        let me = "Nguyễn Văn An"
+        let past = booking("preview-b1", floor, -150, -90, "Giao ban phòng Kinh doanh", people: 6, mine: true, owner: false, organizer: "Trần Thị Bình")
+        let running = booking("preview-b2", floor, -25, 20, "Họp dự án kho mới", people: 5, mine: true, owner: true, organizer: me)
+        let next = booking("preview-b3", floor, 20, 60, "Phỏng vấn ứng viên", people: 3, mine: false, owner: false, organizer: "Lê Hoàng Cường")
+        // Someone else's private booking: no id, no title.
+        let hidden = booking("", floor, 90, 120, "", people: 2, mine: false, owner: false, organizer: nil)
+        let training = booking("preview-b5", floor, 150, 210, "Đào tạo nội bộ", people: 8, mine: true, owner: false, organizer: "Phạm Thu Dung")
+        let later = booking("preview-b6", hall, 60, 120, "Họp khách hàng", people: 4, mine: true, owner: true, organizer: me)
+        let live = booking("preview-b7", online, -10, 50, "Nội bộ · Giao ban trực tuyến", people: 4, mine: true, owner: true, organizer: me)
+        let ended = booking("preview-b8", online, -240, -180, "Đào tạo sản phẩm", people: 12, mine: true, owner: false,
+                            organizer: "Hoàng Minh Đức", endedAt: at(-185))
+        let bookings = [past, running, next, hidden, training, later, live, ended]
+
+        func person(_ name: String, _ code: String, _ department: String, _ job: String?) -> MeetingBookingPerson {
+            MeetingBookingPerson(id: "preview-\(code)", fullName: name, employeeCode: code, department: department, jobTitle: job)
+        }
+        let people = [
+            person(me, "NV001", "Kinh doanh", "Trưởng phòng"),
+            person("Trần Thị Bình", "NV002", "Kinh doanh", "Nhân viên"),
+            person("Lê Hoàng Cường", "NV003", "Hành chính - Nhân sự", "Chuyên viên"),
+            person("Phạm Thu Dung", "NV004", "Kỹ thuật", "Kỹ sư"),
+            person("Hoàng Minh Đức", "NV005", "Kỹ thuật", nil),
+        ]
+        let iso = ISO8601DateFormatter()
+        let attendance = [
+            MeetingAttendanceEntry(identity: "preview-1", name: me, joinedAt: iso.string(from: now.addingTimeInterval(-540)), leftAt: nil, seconds: 540),
+            MeetingAttendanceEntry(identity: "preview-2", name: "Trần Thị Bình", joinedAt: iso.string(from: now.addingTimeInterval(-480)), leftAt: nil, seconds: 480),
+        ]
+        var details: [String: MeetingBookingDetails] = [:]
+        for item in bookings where !item.id.isEmpty {
+            let place = [floor, hall, online].first { $0.id == item.roomId } ?? floor
+            let organiser = people.first { $0.fullName == item.organizerName } ?? people[0]
+            let invited = people.filter { $0.id != organiser.id }.prefix(3)
+            details[item.id] = MeetingBookingDetails(
+                id: item.id, roomId: item.roomId, startsAt: item.startsAt, endsAt: item.endsAt, title: item.title,
+                attendeeCount: item.attendeeCount, status: item.status, room: place, employee: organiser,
+                participants: invited.map { MeetingBookingParticipant(id: "preview-p-\($0.employeeCode)", employee: $0) },
+                isLimitedViewer: false, endedAt: item.endedAt, minutesStatus: nil,
+                shareUrl: place.online ? "https://sukavinagroup.net/hop/\(item.id)" : nil,
+                canInvite: place.online && item.endedAt == nil ? true : nil,
+                attendance: item.id == live.id ? attendance : nil
+            )
+        }
+        self.details = details
+
+        let store = session.meetings
+        store.rooms = failed ? [] : [floor, hall, online]
+        store.replaceBookings(failed ? [] : bookings)
+        store.scheduleError = failed ? "Không thể kết nối đến máy chủ. Hãy kiểm tra Wi-Fi hoặc dữ liệu di động rồi thử lại." : nil
+        store.scheduleLoaded = !failed
+        return (floor, (live, online), (later, hall), (running, floor))
+    }
+
+    private static var page = 0
+
+    /// Marks page N ready and waits for the job's screenshot.
+    private static func shoot(_ host: UIViewController) async {
+        host.view.window?.endEditing(true)
+        RequestFormPreview.mark("ready-\(page)")
+        var waited = 0
+        while !RequestFormPreview.exists("next-\(page)") && waited < 400 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            waited += 1
+        }
+        page += 1
+    }
+
+    /// The UIKit button showing one of `titles` (the join buttons).
+    private static func button(titled titles: [String], in view: UIView) -> UIButton? {
+        if let button = view as? UIButton, !button.isHidden, button.isEnabled {
+            let texts: [String?] = [
+                button.configuration?.attributedTitle.map { String($0.characters) },
+                button.configuration?.title, button.titleLabel?.text, button.accessibilityLabel,
+            ]
+            if texts.contains(where: { text in text.map { titles.contains($0) } == true }) { return button }
+        }
+        for subview in view.subviews {
+            if let found = button(titled: titles, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func segmented(in view: UIView) -> UISegmentedControl? {
+        if let control = view as? UISegmentedControl { return control }
+        for subview in view.subviews {
+            if let found = segmented(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func runShots(presenter: UIViewController, kind: String) {
+        guard let markers = RequestFormPreview.markers else { return }
+        try? FileManager.default.removeItem(at: markers)
+        try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        page = 0
+        Task { @MainActor in
+            // The screen slides up and lays out.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let host = presenter.presentedViewController else {
+                RequestFormPreview.mark("done")
+                return
+            }
+            if kind.hasSuffix("-join") {
+                // The join button as tapped: the preview refuses the join.
+                if let join {
+                    join()
+                } else {
+                    button(titled: ["Tham gia ngay", "Tham gia họp trực tuyến"], in: host.view)?.sendActions(for: .touchUpInside)
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            // iOS 16/17: "Đã qua" as tapped (iOS 18+ opens on it, see startsWithPast).
+            if kind == "mine-past", !(host is UIHostingController<AnyView>), let filter = segmented(in: host.view) {
+                filter.selectedSegmentIndex = 1
+                filter.sendActions(for: .valueChanged)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            // The schedule opens centred on now: that one page.
+            let pages = kind == "schedule" ? 1 : 10
+            for _ in 0..<pages {
+                await shoot(host)
+                guard let scroll = RequestFormPreview.formScrollView(in: host.view) else { break }
+                let top = -scroll.adjustedContentInset.top
+                let bottom = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                if scroll.contentOffset.y >= bottom - 2 { break }
+                let step = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                let target = min(scroll.contentOffset.y + max(120, step * 0.8), bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }
+            RequestFormPreview.mark("done")
+        }
+    }
+}
+#endif

@@ -246,6 +246,19 @@ struct JoinOnlineMeetingButton: View {
                         Text(errorMessage).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
                     }
                 }
+                #if DEBUG
+                .onAppear {
+                    // Screenshots (MeetingRoomsPreview): the button as tapped.
+                    guard MeetingRoomsPreview.isActive else { return }
+                    MeetingRoomsPreview.join = {
+                        joining = true
+                        Task { @MainActor in
+                            errorMessage = await OnlineMeetingLauncher.join(session: sessionActions.store, bookingID: bookingID, title: title)
+                            joining = false
+                        }
+                    }
+                }
+                #endif
             }
         }
     }
@@ -3662,6 +3675,10 @@ extension SessionStore {
     /// token for this booking (refused outside the join window or for people
     /// not invited; the API's message is the error).
     func joinOnlineMeeting(bookingID: String) async throws -> OnlineMeetingJoin {
+        #if DEBUG
+        // Screenshots (MeetingRoomsPreview): refused like a server error.
+        if MeetingRoomsPreview.isActive { throw NetworkError.server(MeetingRoomsPreview.joinRefusal) }
+        #endif
         guard let token else { throw NetworkError.unauthorized }
         return try await APIClient.shared.request(
             // renew=1: the meeting screen asks /join again before any new
@@ -3674,6 +3691,9 @@ extension SessionStore {
     /// the company (valid until the meeting ends). The server's message as-is
     /// when refused.
     func meetingGuestLink(bookingID: String) async -> Result<String, MeetingActionError> {
+        #if DEBUG
+        if MeetingRoomsPreview.isActive { return .failure(MeetingActionError(message: MeetingRoomsPreview.refusal)) }
+        #endif
         guard let token else { return .failure(MeetingActionError(message: NetworkError.unauthorized.localizedDescription)) }
         do {
             let response: MeetingGuestLinkResponse = try await APIClient.shared.request(
@@ -3950,6 +3970,19 @@ struct OnlineQuickJoinRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        #if DEBUG
+        .onAppear {
+            // Screenshots (MeetingRoomsPreview): "Tham gia ngay" as tapped.
+            guard MeetingRoomsPreview.isActive else { return }
+            MeetingRoomsPreview.join = {
+                joining = true
+                Task { @MainActor in
+                    errorMessage = await OnlineMeetingLauncher.join(session: sessionActions.store, bookingID: booking.id, title: booking.title)
+                    joining = false
+                }
+            }
+        }
+        #endif
     }
 }
 
