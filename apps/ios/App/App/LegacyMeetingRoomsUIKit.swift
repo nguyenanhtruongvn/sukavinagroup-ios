@@ -3621,6 +3621,7 @@ private final class LegacySheetNavigationController: UINavigationController {
 }
 
 /// iOS 16 stand-in for UIContentUnavailableView: a symbol over a line of text.
+@MainActor
 enum LegacyEmptyState {
     /// The symbol over a bold title, centred in the space it is given (the
     /// image used to stretch to fill the 250 pt card).
