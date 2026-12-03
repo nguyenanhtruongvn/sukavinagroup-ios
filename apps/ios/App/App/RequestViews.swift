@@ -2364,7 +2364,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         configuration.cornerStyle = .fixed
         configuration.background.cornerRadius = 17
         configuration.image = UIImage(systemName: "paperplane.fill")
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .headline)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .headline, scale: .small)
         configuration.imagePadding = 10
         configuration.title = "Gửi đơn"
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
@@ -2376,7 +2376,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         configuration.baseBackgroundColor = LegacyRequestStyle.red
         configuration.baseForegroundColor = .white
         submitButton.configuration = configuration
-        submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+        submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         submitButton.addTarget(self, action: #selector(send), for: .touchUpInside)
         let footerStack = UIStackView(arrangedSubviews: [warningView, submitButton])
         footerStack.axis = .vertical; footerStack.spacing = 8
@@ -2412,7 +2412,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         let reasonBorder = reasonView.isFirstResponder ? LegacyRequestStyle.red.withAlphaComponent(0.78) : LegacyRequestStyle.fieldBorder
         reasonHolder.layer.borderColor = reasonBorder.resolvedColor(with: traits).cgColor
         bottomBar.layer.borderColor = UIColor.label.withAlphaComponent(0.07).resolvedColor(with: traits).cgColor
-        warningView.layer.borderColor = UIColor.separator.withAlphaComponent(0.40).resolvedColor(with: traits).cgColor
+        // SwiftUI's `.opacity(0.40)` multiplies the separator's own alpha.
+        let separator = UIColor.separator.resolvedColor(with: traits)
+        warningView.layer.borderColor = separator.withAlphaComponent(separator.cgColor.alpha * 0.40).cgColor
     }
 
     private func rebuildForm() {
