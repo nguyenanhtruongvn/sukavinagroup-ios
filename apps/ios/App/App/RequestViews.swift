@@ -2146,7 +2146,11 @@ private final class LegacyRequestKindPickerController: UIViewController {
             stack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
         ])
 
-        let heading = LegacyRequestStyle.label("Chọn loại đơn", LegacyRequestStyle.scaled(19, .heavy, relativeTo: .title3), color: .label)
+        // One line (shrinks if needed): a wrapping label in a baseline-
+        // aligned stack can make layout pass after pass.
+        let heading = LegacyRequestStyle.label("Chọn loại đơn", LegacyRequestStyle.scaled(19, .heavy, relativeTo: .title3), color: .label, lines: 1)
+        heading.adjustsFontSizeToFitWidth = true
+        heading.minimumScaleFactor = 0.7
         heading.accessibilityTraits = .header
         heading.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let chosen = LegacyRequestStyle.label(
@@ -2200,14 +2204,21 @@ private final class LegacyRequestKindPickerController: UIViewController {
 
     /// The content's height, measured after layout (a first guess before).
     private var measuredHeight: CGFloat?
+    /// Detent updates so far: a few at most, so sizes can never feed back
+    /// into each other without end.
+    private var resizes = 0
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let height = ceil(stack.frame.height + Self.topInset + Self.bottomInset)
-        guard stack.frame.height > 0, abs(height - (measuredHeight ?? 0)) > 1 else { return }
+        guard stack.frame.height > 0, abs(height - (measuredHeight ?? 0)) > 1, resizes < 3 else { return }
         measuredHeight = height
-        guard let sheet = sheetPresentationController else { return }
-        sheet.animateChanges { sheet.invalidateDetents() }
+        resizes += 1
+        // After this layout pass, not inside it.
+        DispatchQueue.main.async { [weak self] in
+            guard let sheet = self?.sheetPresentationController else { return }
+            sheet.animateChanges { sheet.invalidateDetents() }
+        }
     }
 
     private func fittedHeight(maximum: CGFloat) -> CGFloat {
