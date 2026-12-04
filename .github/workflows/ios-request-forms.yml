@@ -7,6 +7,9 @@ name: Ảnh đơn từ và đặt phòng iOS 16, 17, 27
 # <kind> and made-up attendance (RequestFormPreview in RequestViews.swift),
 # then scrolls one page each time this job has taken a screenshot (marker
 # files in the app's Documents/form-shot). Nothing is ever submitted.
+# leave-kinds shoots "Loại đơn": the card, the open "Chọn loại đơn" sheet,
+# then the card after Làm chủ nhật is picked. appearance: dark shoots in
+# dark mode (file names end in -dark).
 #
 # iOS 16 and 17 show the UIKit form, iOS 27 the SwiftUI one. The app is the
 # Xcode 27 build on every version, as in the other iOS workflows. The
@@ -38,6 +41,11 @@ on:
         description: 'forms only: the kinds to shoot, e.g. "night night-start" (empty = all)'
         type: string
         default: ''
+      appearance:
+        description: 'light or dark mode'
+        type: choice
+        options: [light, dark]
+        default: light
   push:
     branches: [request-form-shots]
     paths:
@@ -48,7 +56,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-request-forms-${{ github.ref }}-${{ inputs.screens || 'forms' }}
+  group: ios-request-forms-${{ github.ref }}-${{ inputs.screens || 'forms' }}-${{ inputs.appearance || 'light' }}
   cancel-in-progress: true
 
 jobs:
@@ -116,6 +124,7 @@ jobs:
         shell: bash
         env:
           ONLY_KINDS: ${{ inputs.kinds }}
+          APPEARANCE: ${{ inputs.appearance || 'light' }}
         run: |
           set -uo pipefail
           SIM=.github/scripts/ios-meeting-sim.sh
@@ -125,6 +134,11 @@ jobs:
           mkdir -p ~/Library/Logs/DiagnosticReports shots
           BEFORE="$(date +%s)"
           xcrun simctl install "$UDID" App.app
+          SUFFIX=""
+          if [ "$APPEARANCE" = "dark" ]; then
+            xcrun simctl ui "$UDID" appearance dark || echo "FORMS: could not switch to dark mode"
+            SUFFIX="-dark"
+          fi
           xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 2>/dev/null || true
           DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)"
           MARKS="$DATA/Documents/form-shot"
@@ -138,10 +152,11 @@ jobs:
             KINDS="list list-join list-error schedule detail-online detail-join detail-office detail-extend mine mine-past mine-empty"
           else
             ARG=-UITestRequestFormPreview
-            # The order of the form's type grid; sunday-break: Làm chủ
+            # The order of the form's type sheet; leave-kinds: the "Loại
+            # đơn" card, its sheet, then Làm chủ nhật picked; sunday-break: Làm chủ
             # nhật's Nghỉ giữa ca closed, then its wheels open; night-start:
             # Làm ca đêm's Bắt đầu time closed, then its wheels open.
-            KINDS="leave business late early overtime sunday sunday-break night night-start gate attendance"
+            KINDS="leave leave-kinds business late early overtime sunday sunday-break night night-start gate attendance"
             # Only the chosen kinds (letters and "-" only).
             if [ -n "$ONLY_KINDS" ]; then
               KINDS="$(printf '%s' "$ONLY_KINDS" | tr -cd 'a-z -')"
@@ -162,7 +177,7 @@ jobs:
                 sleep 1; WAITED=$((WAITED + 1))
               done
               if [ -e "$MARKS/ready-$PAGE" ]; then
-                xcrun simctl io "$UDID" screenshot "shots/ios${{ matrix.ios }}-$N-$KIND-$((PAGE + 1)).png" > /dev/null 2>&1
+                xcrun simctl io "$UDID" screenshot "shots/ios${{ matrix.ios }}-$N-$KIND-$((PAGE + 1))$SUFFIX.png" > /dev/null 2>&1
                 touch "$MARKS/next-$PAGE"
                 PAGE=$((PAGE + 1))
               elif [ -e "$MARKS/done" ]; then
