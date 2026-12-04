@@ -206,6 +206,48 @@ enum RequestFormRules {
         value.rounded() == value ? String(Int(value)) : String(value)
     }
 
+    // MARK: Nghỉ giữa ca (Làm chủ nhật)
+
+    /// The mid-shift break of a Làm chủ nhật request: 0 ("Không nghỉ") to
+    /// 23 giờ 55 phút in Thời lượng's 5-minute steps, on the same wheels
+    /// (`DurationClock`). The server takes it off the day's overtime and
+    /// accepts it only below the request's length.
+    static let breakRange = 0...durationRange.upperBound
+    static let breakStep = durationStep
+    static let defaultBreakMinutes = 60
+    static let breakTooLongMessage = "Nghỉ giữa ca phải ngắn hơn thời gian làm chủ nhật."
+
+    /// "Không nghỉ", "30 phút", "1 giờ", "1 giờ 30 phút".
+    static func breakTitle(minutes: Int) -> String {
+        minutes <= 0 ? "Không nghỉ" : DurationClock.title(minutes: minutes)
+    }
+
+    /// The break a resubmitted request starts from: the request's own, or
+    /// 1 giờ when it has none (older requests, older servers).
+    static func breakMinutes(fromTemplate minutes: Int?) -> Int {
+        guard let minutes, breakRange.contains(minutes) else { return defaultBreakMinutes }
+        return minutes
+    }
+
+    /// True when the break is a whole number of minutes from 0 and shorter
+    /// than start..end, as the server requires.
+    static func breakFits(_ minutes: Int, start: Date, end: Date) -> Bool {
+        minutes >= 0 && TimeInterval(minutes) * 60 < end.timeIntervalSince(start)
+    }
+
+    /// `breakMinutes` as sent: only a Làm chủ nhật request carries it.
+    static func sentBreakMinutes(kind: RequestFormKind, minutes: Int?) -> Int? {
+        kind == .sunday ? minutes : nil
+    }
+
+    /// The value of "Nghỉ giữa ca: 1 giờ" in a Làm chủ nhật request's
+    /// details, nil when the request has no break recorded (older requests,
+    /// older apps) or is another kind.
+    static func breakDetailValue(kind: RequestFormKind, minutes: Int?) -> String? {
+        guard kind == .sunday, let minutes else { return nil }
+        return breakTitle(minutes: minutes)
+    }
+
     /// "Đi trễ: 30 phút. <reason>", which `RequestReasonPrefill` reads back.
     static func durationReason(kindTitle: String, minutes: Int, reason: String) -> String {
         "\(kindTitle): \(DurationClock.title(minutes: minutes)). \(reason)"
@@ -231,6 +273,8 @@ enum RequestFormRules {
         var existingRequests: [ExistingRequest] = []
         /// The request is created for the user (alone or with reports).
         var includesSelf = true
+        /// Nghỉ giữa ca in minutes (Làm chủ nhật only).
+        var breakMinutes: Int? = nil
     }
 
     /// A pending or approved request the new one may not overlap.
@@ -305,6 +349,10 @@ enum RequestFormRules {
         }
         if (draft.kind == .sunday || draft.kind == .overtime) && draft.end <= draft.start {
             return "Giờ kết thúc phải sau giờ bắt đầu."
+        }
+        if draft.kind == .sunday, let minutes = draft.breakMinutes,
+           !breakFits(minutes, start: draft.start, end: draft.end) {
+            return breakTooLongMessage
         }
         if draft.kind.usesDuration && validDuration(draft.durationMinutesText) == nil {
             return "Thời lượng phải từ 5 phút đến 23 giờ 55 phút, theo bước 5 phút."

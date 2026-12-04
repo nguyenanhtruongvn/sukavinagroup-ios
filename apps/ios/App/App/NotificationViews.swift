@@ -180,7 +180,8 @@ struct NotificationsView: View {
                         expense,
                         lunchMeal,
                         dinnerMeal,
-                        employeeIds in
+                        employeeIds,
+                        breakMinutes in
                         await requestStore.submit(
                             token: session.token,
                             kind: kind,
@@ -193,7 +194,8 @@ struct NotificationsView: View {
                             expense: expense,
                             lunchMeal: lunchMeal,
                             dinnerMeal: dinnerMeal,
-                            employeeIds: employeeIds
+                            employeeIds: employeeIds,
+                            breakMinutes: breakMinutes
                         )
                     }
                 }
