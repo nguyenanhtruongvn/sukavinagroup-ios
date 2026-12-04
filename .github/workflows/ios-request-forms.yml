@@ -1,8 +1,8 @@
 name: Ảnh đơn từ và đặt phòng iOS 16, 17, 27
 
 # Screenshots of "Tạo đơn mới" for every request type (Xin nghỉ, Công tác,
-# Đi trễ, Về sớm, Làm thêm giờ, Làm chủ nhật, Ra cổng, Xác nhận giờ công) on
-# iOS 16, 17 and 27, to review the design. No sign-in and no network: the
+# Đi trễ, Về sớm, Làm thêm giờ, Làm chủ nhật, Làm ca đêm, Ra cổng, Xác nhận
+# giờ công) on iOS 16, 17 and 27, to review the design. No sign-in and no network: the
 # Debug app opens the form with launch argument -UITestRequestFormPreview
 # <kind> and made-up attendance (RequestFormPreview in RequestViews.swift),
 # then scrolls one page each time this job has taken a screenshot (marker
@@ -34,6 +34,10 @@ on:
         type: choice
         options: [forms, booking, rooms]
         default: forms
+      kinds:
+        description: 'forms only: the kinds to shoot, e.g. "night night-start" (empty = all)'
+        type: string
+        default: ''
   push:
     branches: [request-form-shots]
     paths:
@@ -110,6 +114,8 @@ jobs:
 
       - name: Screenshots of every request form on iOS ${{ matrix.ios }}
         shell: bash
+        env:
+          ONLY_KINDS: ${{ inputs.kinds }}
         run: |
           set -uo pipefail
           SIM=.github/scripts/ios-meeting-sim.sh
@@ -133,8 +139,13 @@ jobs:
           else
             ARG=-UITestRequestFormPreview
             # The order of the form's type grid; sunday-break: Làm chủ
-            # nhật's Nghỉ giữa ca closed, then its wheels open.
-            KINDS="leave business late early overtime sunday sunday-break gate attendance"
+            # nhật's Nghỉ giữa ca closed, then its wheels open; night-start:
+            # Làm ca đêm's Bắt đầu time closed, then its wheels open.
+            KINDS="leave business late early overtime sunday sunday-break night night-start gate attendance"
+            # Only the chosen kinds (letters and "-" only).
+            if [ -n "$ONLY_KINDS" ]; then
+              KINDS="$(printf '%s' "$ONLY_KINDS" | tr -cd 'a-z -')"
+            fi
           fi
           for KIND in $KINDS; do
             N=$((N + 1))
