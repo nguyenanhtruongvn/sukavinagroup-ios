@@ -1832,6 +1832,400 @@ private enum LegacyRequestStyle {
     }
 }
 
+// MARK: - iOS 16/17 "Loại đơn" (request kind) selector
+
+extension LegacyRequestStyle {
+    /// `color` at `alpha` over `base`, as one opaque colour (light and dark).
+    static func tint(_ color: UIColor, _ alpha: CGFloat, over base: UIColor) -> UIColor {
+        UIColor { traits in
+            let top = SRGB(color.resolvedColor(with: traits))
+            let bottom = SRGB(base.resolvedColor(with: traits))
+            let mix = { (front: Double, back: Double) in CGFloat(front * Double(alpha) + back * (1 - Double(alpha))) }
+            return UIColor(red: mix(top.red, bottom.red), green: mix(top.green, bottom.green), blue: mix(top.blue, bottom.blue), alpha: 1)
+        }
+    }
+
+    /// A fixed-size font that still follows Dynamic Type (`@ScaledMetric`).
+    static func scaled(_ size: CGFloat, _ weight: UIFont.Weight, relativeTo style: UIFont.TextStyle) -> UIFont {
+        UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: weight))
+    }
+}
+
+/// "Loại đơn" on iOS 16/17, drawn as the iOS 18+ `RequestKindCard`: only the
+/// chosen kind, tinted in its colour, with a "Đổi" pill. The whole card is
+/// one button opening `LegacyRequestKindPickerController`.
+private final class LegacyRequestKindCard: UIControl {
+    private let iconTile = UIView()
+    private let iconView = UIImageView()
+    private let titleLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(16, .heavy, relativeTo: .headline), color: .label, lines: 1)
+    private let descriptionLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(12, .regular, relativeTo: .caption1), color: LegacyRequestStyle.muted, lines: 1)
+    private let pill = LegacyCapsuleView()
+    private var kind: EmployeeRequestKind?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 20
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+
+        iconTile.layer.cornerRadius = 13
+        iconTile.layer.cornerCurve = .continuous
+        iconView.tintColor = .white
+        iconView.contentMode = .center
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(iconView)
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+
+        descriptionLabel.lineBreakMode = .byTruncatingTail
+        let texts = UIStackView(arrangedSubviews: [titleLabel, descriptionLabel])
+        texts.axis = .vertical
+        texts.spacing = 2
+        texts.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        descriptionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        // "Đổi": a solid capsule in the kind's colour, a swap icon and the word.
+        let swap = UIImageView(image: UIImage(systemName: "arrow.up.arrow.down"))
+        swap.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: LegacyRequestStyle.scaled(15, .semibold, relativeTo: .footnote))
+        swap.tintColor = .white
+        swap.contentMode = .center
+        let word = UILabel()
+        word.attributedText = NSAttributedString(string: "Đổi", attributes: [
+            .font: LegacyRequestStyle.scaled(13, .heavy, relativeTo: .footnote), .kern: 0.2, .foregroundColor: UIColor.white,
+        ])
+        word.adjustsFontForContentSizeCategory = true
+        let pillRow = UIStackView(arrangedSubviews: [swap, word])
+        pillRow.spacing = 4
+        pillRow.alignment = .center
+        pillRow.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(pillRow)
+        pill.layer.shadowColor = UIColor.black.cgColor
+        pill.layer.shadowOpacity = 0.18
+        pill.layer.shadowRadius = 3
+        pill.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        pill.setContentHuggingPriority(.required, for: .horizontal)
+        pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let row = UIStackView(arrangedSubviews: [iconTile, texts, pill])
+        row.alignment = .center
+        row.setCustomSpacing(12, after: iconTile)
+        row.setCustomSpacing(8, after: texts)
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        NSLayoutConstraint.activate([
+            iconTile.widthAnchor.constraint(equalToConstant: 42),
+            iconTile.heightAnchor.constraint(equalToConstant: 42),
+            iconView.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            pillRow.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 10),
+            pillRow.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -13),
+            pillRow.topAnchor.constraint(greaterThanOrEqualTo: pill.topAnchor, constant: 4),
+            pillRow.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+            pill.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            row.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 10),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
+        ])
+        // As small as the content allows: the pill 34 pt, the card 64 pt.
+        let hug = row.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+        hug.priority = .defaultLow
+        let pillHug = pill.heightAnchor.constraint(equalToConstant: 34)
+        pillHug.priority = .defaultLow
+        // The pill only as wide as its content; the texts take the rest.
+        let pillWidth = pill.widthAnchor.constraint(equalToConstant: 0)
+        pillWidth.priority = UILayoutPriority(260)
+        NSLayoutConstraint.activate([hug, pillHug, pillWidth])
+
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.72 : 1 }
+    }
+
+    /// Shows `kind`; a change of kind fades the colours over 0.14 s.
+    func render(_ next: EmployeeRequestKind, animated: Bool) {
+        let changed = kind != nil && kind != next
+        kind = next
+        iconView.image = UIImage(systemName: next.icon)
+        titleLabel.text = next.title
+        descriptionLabel.text = next.pickerDescription
+        accessibilityLabel = "Loại đơn: \(next.title). Chạm để đổi loại đơn"
+        let apply = { self.applyColors() }
+        if animated && changed && window != nil {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    private func applyColors() {
+        guard let kind else { return }
+        let color = UIColor(kind.color)
+        backgroundColor = LegacyRequestStyle.tint(color, 0.10, over: LegacyRequestStyle.card)
+        layer.borderColor = color.withAlphaComponent(0.38).resolvedColor(with: traitCollection).cgColor
+        iconTile.backgroundColor = color
+        pill.backgroundColor = color
+        titleLabel.textColor = UIColor(AppTheme.text(kind.color, chipAlpha: 0.10))
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        applyColors()
+    }
+}
+
+/// A capsule ("Đổi"): rounded and shadowed from its own size after layout.
+private final class LegacyCapsuleView: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
+    }
+}
+
+/// One kind in the iOS 16/17 sheet, as the iOS 18+ tile: its icon over its
+/// name; the chosen one is filled and ticked.
+private final class LegacyRequestKindTile: UIControl {
+    private let item: EmployeeRequestKind
+    private let isChosen: Bool
+
+    init(_ item: EmployeeRequestKind, selected: Bool) {
+        self.item = item
+        self.isChosen = selected
+        super.init(frame: .zero)
+        let color = UIColor(item.color)
+        layer.cornerRadius = 16
+        layer.cornerCurve = .continuous
+        layer.borderWidth = selected ? 1.5 : 1
+        backgroundColor = selected ? LegacyRequestStyle.tint(color, 0.14, over: LegacyRequestStyle.card) : LegacyRequestStyle.card
+
+        let iconTile = UIView()
+        iconTile.backgroundColor = selected ? color : color.withAlphaComponent(0.14)
+        iconTile.layer.cornerRadius = 11
+        iconTile.layer.cornerCurve = .continuous
+        let icon = UIImageView(image: UIImage(systemName: item.icon))
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
+        icon.tintColor = selected ? .white : color
+        icon.contentMode = .center
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(icon)
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = LegacyRequestStyle.label(
+            item.title,
+            LegacyRequestStyle.scaled(12, selected ? .heavy : .semibold, relativeTo: .caption1),
+            color: selected ? UIColor(AppTheme.text(item.color, chipAlpha: 0.14)) : .label,
+            lines: 2
+        )
+        title.textAlignment = .center
+
+        let column = UIStackView(arrangedSubviews: [iconTile, title])
+        column.axis = .vertical
+        column.alignment = .center
+        column.spacing = 6
+        column.isUserInteractionEnabled = false
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+
+        NSLayoutConstraint.activate([
+            iconTile.widthAnchor.constraint(equalToConstant: 36),
+            iconTile.heightAnchor.constraint(equalToConstant: 36),
+            icon.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            column.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            column.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 84),
+        ])
+        // As short as its content allows; a row's tiles share the tallest.
+        let hug = heightAnchor.constraint(equalToConstant: 84)
+        hug.priority = .defaultLow
+        hug.isActive = true
+
+        if selected {
+            let tick = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
+            tick.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16)
+            tick.tintColor = color
+            tick.isUserInteractionEnabled = false
+            tick.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(tick)
+            NSLayoutConstraint.activate([
+                tick.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+                tick.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            ])
+        }
+
+        isAccessibilityElement = true
+        accessibilityLabel = item.title + (selected ? ", đang chọn" : "")
+        accessibilityTraits = selected ? [.button, .selected] : .button
+        refreshBorder()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.6 : 1 }
+    }
+
+    private func refreshBorder() {
+        let border = isChosen ? UIColor(item.color).withAlphaComponent(0.75) : UIColor.opaqueSeparator.withAlphaComponent(0.5)
+        layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        refreshBorder()
+    }
+}
+
+/// "Chọn loại đơn" on iOS 16/17: the iOS 18+ `RequestKindPickerSheet` in
+/// UIKit. A tap changes the form's kind at once (`choose`), then the sheet
+/// closes; the chosen kind only closes it. As tall as its tiles (a custom
+/// detent), scrolling at large text sizes.
+private final class LegacyRequestKindPickerController: UIViewController {
+    private let kinds: [EmployeeRequestKind]
+    private let selected: EmployeeRequestKind
+    private let choose: (EmployeeRequestKind) -> Void
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+    private static let topInset: CGFloat = 22
+    private static let bottomInset: CGFloat = 20
+
+    init(kinds: [EmployeeRequestKind], selected: EmployeeRequestKind, choose: @escaping (EmployeeRequestKind) -> Void) {
+        self.kinds = kinds
+        self.selected = selected
+        self.choose = choose
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        if let sheet = sheetPresentationController {
+            sheet.detents = [
+                .custom(identifier: UISheetPresentationController.Detent.Identifier("request-kinds")) { [weak self] context in
+                    self?.fittedHeight(maximum: context.maximumDetentValue)
+                },
+                .large(),
+            ]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = LegacyRequestStyle.background
+        // As the composer: text grows up to accessibilityMedium.
+        view.maximumContentSizeCategory = .accessibilityMedium
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: Self.topInset),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -Self.bottomInset),
+            stack.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
+        ])
+
+        // One line (shrinks if needed): a wrapping label in a baseline-
+        // aligned stack can make layout pass after pass.
+        let heading = LegacyRequestStyle.label("Chọn loại đơn", LegacyRequestStyle.scaled(19, .heavy, relativeTo: .title3), color: .label, lines: 1)
+        heading.adjustsFontSizeToFitWidth = true
+        heading.minimumScaleFactor = 0.7
+        heading.accessibilityTraits = .header
+        heading.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let chosen = LegacyRequestStyle.label(
+            selected.title, LegacyRequestStyle.scaled(13, .bold, relativeTo: .footnote),
+            color: UIColor(AppTheme.text(selected.color)), lines: 1
+        )
+        chosen.isAccessibilityElement = false
+        chosen.setContentHuggingPriority(.required, for: .horizontal)
+        chosen.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [heading, chosen])
+        header.alignment = .lastBaseline
+        header.spacing = 8
+        stack.addArrangedSubview(header)
+
+        for group in EmployeeRequestKind.pickerGroups(offering: kinds) {
+            let caption = UILabel()
+            caption.attributedText = NSAttributedString(string: group.title.uppercased(), attributes: [
+                .font: LegacyRequestStyle.scaled(11, .bold, relativeTo: .caption2), .kern: 0.7, .foregroundColor: LegacyRequestStyle.muted,
+            ])
+            caption.adjustsFontForContentSizeCategory = true
+            caption.accessibilityTraits = .header
+            let captionRow = UIStackView(arrangedSubviews: [caption])
+            captionRow.isLayoutMarginsRelativeArrangement = true
+            captionRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 0)
+
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 8
+            row.alignment = .fill
+            row.distribution = .fillEqually
+            for item in group.kinds {
+                let tile = LegacyRequestKindTile(item, selected: item == selected)
+                tile.addAction(UIAction { [weak self] _ in self?.pick(item) }, for: .touchUpInside)
+                row.addArrangedSubview(tile)
+            }
+            // A short group keeps the tiles a third wide.
+            for _ in group.kinds.count..<max(group.kinds.count, 3) { row.addArrangedSubview(UIView()) }
+
+            let column = UIStackView(arrangedSubviews: [captionRow, row])
+            column.axis = .vertical
+            column.spacing = 6
+            stack.addArrangedSubview(column)
+        }
+    }
+
+    /// As a tap on a tile: the form changes first, then the sheet closes.
+    func pick(_ item: EmployeeRequestKind) {
+        if item != selected { choose(item) }
+        dismiss(animated: true)
+    }
+
+    /// The content's height, measured after layout (a first guess before).
+    private var measuredHeight: CGFloat?
+    /// Detent updates so far: a few at most, so sizes can never feed back
+    /// into each other without end.
+    private var resizes = 0
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let height = ceil(stack.frame.height + Self.topInset + Self.bottomInset)
+        guard stack.frame.height > 0, abs(height - (measuredHeight ?? 0)) > 1, resizes < 3 else { return }
+        measuredHeight = height
+        resizes += 1
+        // After this layout pass, not inside it.
+        DispatchQueue.main.async { [weak self] in
+            guard let sheet = self?.sheetPresentationController else { return }
+            sheet.animateChanges { sheet.invalidateDetents() }
+        }
+    }
+
+    private func fittedHeight(maximum: CGFloat) -> CGFloat {
+        min(maximum, measuredHeight ?? 470)
+    }
+}
+
 // MARK: - iOS 16/17 meal toggle
 
 /// "Cơm trưa" / "Cơm chiều" on iOS 16/17: a `.custom` UIButton (no
@@ -2105,6 +2499,12 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     /// text sizes, above it at larger ones (as the iOS 18+ `dateRow`).
     private var dateRows: [(row: UIStackView, spacer: UIView)] = []
     private var kind: EmployeeRequestKind
+    /// "Loại đơn" (kept across rebuilds, so a new kind's colours fade in).
+    private lazy var kindCard: LegacyRequestKindCard = {
+        let card = LegacyRequestKindCard()
+        card.addTarget(self, action: #selector(openKindPicker), for: .touchUpInside)
+        return card
+    }()
     private var selectedRecipientIDs = Set<String>()
     /// The "Tạo đơn cho" section, hidden for someone who creates requests
     /// for themself only.
@@ -2183,6 +2583,8 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         configureControls()
         #if DEBUG
         if template == nil, let previewKind = RequestFormPreview.kind { kind = previewKind }
+        NotificationCenter.default.addObserver(self, selector: #selector(previewOpenKinds), name: RequestFormPreview.openKindsNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(previewPickKind(_:)), name: RequestFormPreview.pickKindNotification, object: nil)
         #endif
         if template == nil { applyScheduleDefaults(for: kind) }
         configureLayout()
@@ -2506,7 +2908,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         recipients.isHidden = !RequestFormRules.offersOtherRecipients(
             employees: store.managedEmployees, loaded: recipientsLoaded
         )
-        stack.addArrangedSubview(section("Loại đơn", icon: "square.grid.2x2", [requestKindGrid()]))
+        stack.addArrangedSubview(section("Loại đơn", icon: "square.grid.2x2", [kindCard]))
+        // After it is back on screen: a removed view loses its animations.
+        kindCard.render(kind, animated: true)
 
         // As on iOS 18+: Làm thêm giờ moves in Thời lượng's 5-minute steps,
         // the other times to the minute. A time is never rounded when set.
@@ -2616,55 +3020,26 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         return column
     }
 
-    private func requestKindGrid() -> UIView {
-        let columns = UIStackView(); columns.axis = .vertical; columns.spacing = 10
-        let choices = [EmployeeRequestKind.leave, .business, .late, .early, .overtime, .sunday, .night, .gate, .attendance]
-        for index in stride(from: 0, to: choices.count, by: 2) {
-            let row = UIStackView(); row.axis = .horizontal; row.spacing = 10; row.distribution = .fillEqually
-            row.addArrangedSubview(requestKindButton(choices[index]))
-            // An odd number of kinds leaves the last row with one button and
-            // an empty half instead of reading past the end.
-            if index + 1 < choices.count {
-                row.addArrangedSubview(requestKindButton(choices[index + 1]))
-            } else {
-                row.addArrangedSubview(UIView())
-            }
-            columns.addArrangedSubview(row)
+    /// The kinds the form offers: pairs that belong together, as on iOS 18+
+    /// (`RequestComposer.compactRequestKinds`), Android and web.
+    private static let kindChoices: [EmployeeRequestKind] = [.leave, .business, .late, .early, .overtime, .sunday, .night, .gate, .attendance]
+
+    /// "Loại đơn": only the chosen kind; a tap opens every kind in a sheet.
+    @objc private func openKindPicker() {
+        guard presentedViewController == nil else { return }
+        view.window?.endEditing(true)
+        let picker = LegacyRequestKindPickerController(kinds: Self.kindChoices, selected: kind) { [weak self] picked in
+            self?.chooseKind(picked)
         }
-        return columns
+        present(picker, animated: true)
     }
 
-    /// A white tile on the background; the chosen one in its kind's colour.
-    private func requestKindButton(_ item: EmployeeRequestKind) -> UIButton {
-        let selected = item == kind
-        let color = UIColor(item.color)
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: item.icon)
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-        configuration.imagePadding = 10
-        configuration.title = item.title
-        configuration.titleAlignment = .leading
-        configuration.titleLineBreakMode = .byWordWrapping
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var attributes = attributes
-            attributes.font = UIFont.preferredFont(forTextStyle: .subheadline).requestWeight(.semibold)
-            return attributes
-        }
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 13, bottom: 8, trailing: 13)
-        configuration.baseForegroundColor = selected ? color : .label
-        configuration.background.backgroundColor = selected ? color.withAlphaComponent(0.2) : LegacyRequestStyle.card
-        configuration.background.cornerRadius = 14
-        configuration.background.strokeColor = selected ? color.withAlphaComponent(0.75) : UIColor.label.withAlphaComponent(0.12)
-        configuration.background.strokeWidth = 1
-        let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
-            self?.kind = item
-            self?.applyScheduleDefaults(for: item)
-            self?.rebuildForm()
-        })
-        button.contentHorizontalAlignment = .leading
-        if selected { button.accessibilityTraits.insert(.selected) }
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-        return button
+    /// The old grid's tap: the kind, its schedule defaults, the form.
+    private func chooseKind(_ item: EmployeeRequestKind) {
+        guard item != kind else { return }
+        kind = item
+        applyScheduleDefaults(for: item)
+        rebuildForm()
     }
 
     /// Bắt đầu and Kết thúc on one card.
@@ -3023,6 +3398,20 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     }
 
     @objc private func close() { dismiss(animated: true) }
+
+    #if DEBUG
+    /// Screenshots (`RequestFormPreview`, the `kinds` shots): as the taps.
+    @objc private func previewOpenKinds() { openKindPicker() }
+
+    @objc private func previewPickKind(_ note: Notification) {
+        guard let raw = note.object as? String, let item = EmployeeRequestKind(rawValue: raw) else { return }
+        if let picker = presentedViewController as? LegacyRequestKindPickerController {
+            picker.pick(item)
+        } else {
+            chooseKind(item)
+        }
+    }
+    #endif
 
     /// The chosen duration, when valid (Đi trễ, Về sớm, Làm thêm giờ).
     private var typedDuration: Int? {
@@ -3420,6 +3809,263 @@ private extension UIFont {
     }
 }
 
+// MARK: - "Loại đơn" (request kind) selector
+
+extension EmployeeRequestKind {
+    /// One line under the chosen kind's title (`RequestFormKind.pickerDescription`).
+    var pickerDescription: String { form.pickerDescription }
+
+    /// The "Loại đơn" sheet's groups for the kinds a form offers: Vắng mặt,
+    /// Giờ công, Làm thêm (`RequestFormKind.offeredPickerGroups`).
+    static func pickerGroups(offering kinds: [EmployeeRequestKind]) -> [RequestKindGroup<EmployeeRequestKind>] {
+        RequestFormKind.offeredPickerGroups(kinds.map { $0.form }).map { group in
+            RequestKindGroup(title: group.title, kinds: group.kinds.compactMap { EmployeeRequestKind(rawValue: $0.rawValue) })
+        }
+    }
+}
+
+/// "Loại đơn" on iOS 18+: only the chosen kind, on a card tinted in its
+/// colour with a "Đổi" pill; a tap opens `RequestKindPickerSheet`. Replaces
+/// the 9-tile grid (as Android's `RequestKindSelector`, 2026-12-04).
+struct RequestKindCard: View {
+    let kind: EmployeeRequestKind
+    let action: () -> Void
+    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var descriptionSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .footnote) private var pillTextSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .footnote) private var pillIconSize: CGFloat = 15
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(kind.color)
+                    .frame(width: 42, height: 42)
+                    .overlay {
+                        Image(systemName: kind.icon)
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.title)
+                        .font(.system(size: titleSize, weight: .heavy))
+                        .foregroundStyle(AppTheme.text(kind.color, chipAlpha: 0.10))
+                        .lineLimit(1)
+                    Text(kind.pickerDescription)
+                        .font(.system(size: descriptionSize))
+                        .foregroundStyle(AppTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: pillIconSize, weight: .semibold))
+                    Text("Đổi")
+                        .font(.system(size: pillTextSize, weight: .heavy))
+                        .tracking(0.2)
+                }
+                .foregroundStyle(.white)
+                .padding(.leading, 10)
+                .padding(.trailing, 13)
+                .frame(minHeight: 34)
+                .background {
+                    Capsule()
+                        .fill(kind.color)
+                        .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 1.5)
+                }
+                .fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .background {
+                // The kind's colour at 10% over the field surface (opaque).
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(AppTheme.card)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(kind.color.opacity(0.10))
+                    }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(kind.color.opacity(0.38), lineWidth: 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .animation(.easeOut(duration: 0.14), value: kind)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loại đơn: \(kind.title). Chạm để đổi loại đơn")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+private struct RequestKindSheetHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// "Chọn loại đơn": every offered kind in three groups of three tiles. A tap
+/// changes the form's kind at once, then closes the sheet (the form does not
+/// wait for the slide); the chosen kind only closes it. The sheet is as tall
+/// as its tiles and scrolls at large text sizes.
+struct RequestKindPickerSheet: View {
+    let kinds: [EmployeeRequestKind]
+    let selected: EmployeeRequestKind
+    let choose: (EmployeeRequestKind) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title3) private var headingSize: CGFloat = 19
+    @ScaledMetric(relativeTo: .footnote) private var chosenSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .caption2) private var groupSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var tileTitleSize: CGFloat = 12
+    /// Measured content height (a first guess until measured).
+    @State private var fittedHeight: CGFloat = 470
+    @State private var detent = PresentationDetent.height(470)
+
+    private var groups: [RequestKindGroup<EmployeeRequestKind>] {
+        EmployeeRequestKind.pickerGroups(offering: kinds)
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .lastTextBaseline, spacing: 8) {
+                    Text("Chọn loại đơn")
+                        .font(.system(size: headingSize, weight: .heavy))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(selected.title)
+                        .font(.system(size: chosenSize, weight: .bold))
+                        .foregroundStyle(AppTheme.text(selected.color))
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+                ForEach(groups) { group in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(group.title.uppercased())
+                            .font(.system(size: groupSize, weight: .bold))
+                            .tracking(0.7)
+                            .foregroundStyle(AppTheme.muted)
+                            .padding(.leading, 2)
+                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: 8) {
+                            ForEach(group.kinds) { item in tile(item) }
+                            // A short group keeps the tiles a third wide.
+                            ForEach(0..<max(0, 3 - group.kinds.count), id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 22)
+            .padding(.bottom, 20)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: RequestKindSheetHeightKey.self, value: proxy.size.height)
+                }
+            }
+        }
+        .background(AppTheme.ink.ignoresSafeArea())
+        .onPreferenceChange(RequestKindSheetHeightKey.self) { height in
+            guard height > 0 else { return }
+            let measured = ceil(height)
+            guard abs(measured - fittedHeight) > 1 else { return }
+            let followsContent = detent != .large
+            fittedHeight = measured
+            if followsContent { detent = .height(measured) }
+        }
+        // As the composer (a sheet does not always inherit it).
+        .dynamicTypeSize(.xSmall ... .accessibility1)
+        .presentationDetents([.height(fittedHeight), .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .presentationScrollsFirst()
+        .presentationBackgroundIfAvailable(AppTheme.ink)
+    }
+
+    private func tile(_ item: EmployeeRequestKind) -> some View {
+        let isSelected = item == selected
+        return Button {
+            // The form changes first; the sheet slides away over it.
+            if !isSelected { choose(item) }
+            dismiss()
+        } label: {
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isSelected ? item.color : item.color.opacity(0.14))
+                    .frame(width: 36, height: 36)
+                    .overlay {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(isSelected ? Color.white : item.color)
+                    }
+                Text(item.title)
+                    .font(.system(size: tileTitleSize, weight: isSelected ? .heavy : .semibold))
+                    .foregroundStyle(isSelected ? AppTheme.text(item.color, chipAlpha: 0.14) : Color.primary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .top)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AppTheme.card)
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(item.color.opacity(0.14))
+                        }
+                    }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? item.color.opacity(0.75) : Color(UIColor.opaqueSeparator).opacity(0.5),
+                        lineWidth: isSelected ? 1.5 : 1
+                    )
+            }
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(item.color)
+                        .padding(5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.title + (isSelected ? ", đang chọn" : ""))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+extension View {
+    /// DEBUG screenshots (`RequestFormPreview`, the `kinds` shots): open the
+    /// "Loại đơn" sheet and pick a kind as the taps would. Release: nothing.
+    @ViewBuilder
+    func requestKindPreviewHooks(open: @escaping () -> Void, pick: @escaping (EmployeeRequestKind) -> Void) -> some View {
+        #if DEBUG
+        self
+            .onReceive(NotificationCenter.default.publisher(for: RequestFormPreview.openKindsNotification)) { _ in open() }
+            .onReceive(NotificationCenter.default.publisher(for: RequestFormPreview.pickKindNotification)) { note in
+                if let raw = note.object as? String, let kind = EmployeeRequestKind(rawValue: raw) { pick(kind) }
+            }
+        #else
+        self
+        #endif
+    }
+}
+
 struct RequestComposer: View {
     /// Đi trễ, Về sớm and Làm thêm giờ last 5 minutes to 23 giờ 55 phút, in
     /// 5-minute steps: what Apple's time picker can show as hh:mm
@@ -3486,6 +4132,8 @@ struct RequestComposer: View {
     @State private var selectedRecipientIDs = Set<String>()
     @State private var recipientsInitialized = false
     @State private var showingRecipientPicker = false
+    /// "Chọn loại đơn" (the sheet of every kind) is open.
+    @State private var showingKindPicker = false
 
     init(
         template: EmployeeRequest? = nil,
@@ -3656,29 +4304,6 @@ struct RequestComposer: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    @ViewBuilder private func requestKindButton(_ item: EmployeeRequestKind, fullWidth: Bool = false) -> some View {
-        Button { kind = item } label: {
-            HStack(spacing: 10) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 13)
-            .frame(maxWidth: .infinity, minHeight: fullWidth ? 56 : 52, alignment: .leading)
-            .background(kind == item ? item.color.opacity(0.2) : AppTheme.card)
-            .foregroundStyle(kind == item ? item.color : Color.primary)
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(kind == item ? item.color.opacity(0.75) : Color.primary.opacity(0.12), lineWidth: 1)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
     private func attendanceTime(_ value: String?) -> String {
         guard let value, let date = VietnamTime.date(fromISO8601: value) else { return "Thiếu" }
         return VietnamTime.clock.string(from: date)
@@ -3923,9 +4548,11 @@ struct RequestComposer: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         composerLabel("Loại đơn", icon: "square.grid.2x2")
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                            ForEach(compactRequestKinds) { requestKindButton($0) }
-                        }
+                        // Only the chosen kind; "Đổi" opens every kind.
+                        RequestKindCard(kind: kind) { showingKindPicker = true }
+                            .sheet(isPresented: $showingKindPicker) {
+                                RequestKindPickerSheet(kinds: compactRequestKinds, selected: kind) { kind = $0 }
+                            }
                     }
 
                     if kind == .attendance {
@@ -4280,6 +4907,11 @@ struct RequestComposer: View {
                 guard newKind != .leave else { return }
                 applyKindDefaults(newKind, now: Date())
             }
+            .requestKindPreviewHooks(open: { showingKindPicker = true }, pick: { picked in
+                // As a tap on a tile: the kind first, then the sheet closes.
+                if picked != kind { kind = picked }
+                showingKindPicker = false
+            })
         }
         // Pickers show and select Vietnam time on any device time zone;
         // requests are sent as instants, so the server receives the time the
@@ -4504,9 +5136,14 @@ struct RequestComposer: View {
 /// end. Nothing is ever sent: the submit callback refuses.
 /// `sunday-break` opens Làm chủ nhật and shoots its Nghỉ giữa ca field
 /// closed, then with its wheels open; `night-start` does the same with Làm
-/// ca đêm's Bắt đầu time.
+/// ca đêm's Bắt đầu time. `leave-kinds` shoots "Loại đơn": the card, the
+/// open "Chọn loại đơn" sheet, then the card after Làm chủ nhật is picked.
 @MainActor
 enum RequestFormPreview {
+    /// Opens the composer's "Chọn loại đơn" sheet (as a tap on the card).
+    nonisolated static let openKindsNotification = Notification.Name("RequestFormPreview.openKinds")
+    /// Picks the kind named by the object (a raw value) as a tap on its tile.
+    nonisolated static let pickKindNotification = Notification.Name("RequestFormPreview.pickKind")
     /// The type the form opens with (as if tapped), nil outside the preview.
     static var kind: EmployeeRequestKind?
     /// Made-up attendance for "Xác nhận giờ công": checked in, no check-out.
@@ -4523,7 +5160,9 @@ enum RequestFormPreview {
         }
         let host = UIHostingController(rootView: composer.sessionEnvironment(session))
         presenter.present(host, animated: false)
-        if extra == "break" {
+        if extra == "kinds" {
+            runKindShots(in: host)
+        } else if extra == "break" {
             runFieldShots(in: host, labelled: "Nghỉ giữa ca")
         } else if extra == "start" {
             runFieldShots(in: host, labelled: "Bắt đầu, giờ")
@@ -4597,6 +5236,25 @@ enum RequestFormPreview {
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
             }
+            mark("done")
+        }
+    }
+
+    /// "Loại đơn": the card, the open sheet, then the card after Làm chủ
+    /// nhật is picked in the sheet (as the taps would). Nothing is sent.
+    private static func runKindShots(in host: UIViewController) {
+        guard let markers else { return }
+        try? FileManager.default.removeItem(at: markers)
+        try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await shoot(host, page: 0)
+            NotificationCenter.default.post(name: openKindsNotification, object: nil)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await shoot(host, page: 1)
+            NotificationCenter.default.post(name: pickKindNotification, object: EmployeeRequestKind.sunday.rawValue)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await shoot(host, page: 2)
             mark("done")
         }
     }

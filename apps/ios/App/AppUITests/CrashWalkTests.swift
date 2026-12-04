@@ -221,7 +221,7 @@ final class CrashWalkTests: XCTestCase {
         if tapIfPresent("Tạo đơn mới") {
             check("Tạo đơn mới: open")
             for kind in ["Xin nghỉ", "Công tác", "Đi trễ", "Về sớm", "Làm thêm giờ", "Làm chủ nhật", "Làm ca đêm", "Ra cổng", "Xác nhận giờ công"] {
-                if tapIfPresent(kind, exactButtonOnly: false, allowForbiddenPrefix: kind == "Xác nhận giờ công") {
+                if chooseKind(kind) {
                     check("Tạo đơn mới: \(kind)")
                     if kind == "Công tác" {
                         for vehicle in ["Grab", "Xe công ty", "Xe cá nhân"] where tapIfPresent(vehicle) { check("Công tác: \(vehicle)") }
@@ -246,7 +246,7 @@ final class CrashWalkTests: XCTestCase {
     /// Làm chủ nhật: "Nghỉ giữa ca" opens its wheels (as Thời lượng) and
     /// closes again; nothing is chosen or sent.
     private func sundayBreak() {
-        guard tapIfPresent("Làm chủ nhật") else { return }
+        guard chooseKind("Làm chủ nhật") else { return }
         let field = app.buttons["Nghỉ giữa ca"].firstMatch
         guard field.waitForExistence(timeout: 3) else {
             print("WALK: no Nghỉ giữa ca field")
@@ -276,7 +276,7 @@ final class CrashWalkTests: XCTestCase {
     /// is chosen or sent ("Kết thúc" is never tapped: it is on the
     /// forbidden list).
     private func nightStart() {
-        guard tapIfPresent("Làm ca đêm") else { return }
+        guard chooseKind("Làm ca đêm") else { return }
         check("Làm ca đêm: form")
         let field = app.buttons["Bắt đầu, giờ"].firstMatch
         guard field.waitForExistence(timeout: 3) else {
@@ -297,6 +297,37 @@ final class CrashWalkTests: XCTestCase {
         pause(1.5)
         check("Làm ca đêm: Bắt đầu wheels closed")
         if scrolled { app.swipeDown(); pause(1) }
+    }
+
+    /// "Loại đơn": the card ("Loại đơn: <kind>. Chạm để đổi loại đơn") opens
+    /// "Chọn loại đơn"; a tile picks the kind and closes the sheet (the chosen
+    /// one, "<kind>, đang chọn", only closes it). Then the card must show it.
+    /// Only switches the form: nothing is sent.
+    private func chooseKind(_ title: String) -> Bool {
+        precondition(title == "Xác nhận giờ công" || !forbidden.contains(where: { title == $0 || title.hasPrefix($0 + " ") }), "Refusing to tap \(title)")
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Loại đơn:")).firstMatch
+        guard card.waitForExistence(timeout: 3), tapSafely(card) else {
+            print("WALK: no Loại đơn card")
+            return false
+        }
+        pause(1.5)
+        guard app.staticTexts["Chọn loại đơn"].waitForExistence(timeout: 3) else {
+            print("WALK: Chọn loại đơn sheet did not open")
+            return false
+        }
+        check("Chọn loại đơn: open (for \(title))")
+        guard tapSafely(app.buttons[title].firstMatch) || tapSafely(app.buttons["\(title), đang chọn"].firstMatch) else {
+            print("WALK: not found kind tile '\(title)'")
+            app.swipeDown(); pause(1.5)
+            return false
+        }
+        pause(1.5)
+        let shown = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Loại đơn: \(title).")).firstMatch
+        guard shown.waitForExistence(timeout: 3), !app.staticTexts["Chọn loại đơn"].exists else {
+            print("WALK: Loại đơn card does not show '\(title)' or the sheet stayed open")
+            return false
+        }
+        return true
     }
 
     /// The element's centre is inside the app's frame now.

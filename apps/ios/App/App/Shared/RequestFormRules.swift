@@ -9,7 +9,7 @@ import Foundation
 
 /// The request kinds as the form rules see them (`EmployeeRequestKind` in the
 /// app maps to this; same raw values as the API).
-enum RequestFormKind: String {
+enum RequestFormKind: String, CaseIterable {
     case leave, late, early, overtime, business, attendance, gate, sunday, night
 
     /// Đi trễ, Về sớm and Làm thêm giờ are entered as a duration.
@@ -25,6 +25,55 @@ enum RequestFormKind: String {
         if nightWork == true { return RequestFormKind.night.rawValue }
         return storedKind
     }
+}
+
+/// "Loại đơn": the composer shows the chosen kind on one card; a tap opens
+/// a sheet with every kind in three groups of three (as Android's
+/// `RequestKindSelector` and the website on wide screens).
+extension RequestFormKind {
+    /// One line under the chosen kind's title, so the right one is easy to pick.
+    var pickerDescription: String {
+        switch self {
+        case .leave: return "Nghỉ phép, nghỉ việc riêng theo ngày hoặc giờ"
+        case .business: return "Đi công tác, ghi nơi đến và phương tiện"
+        case .late: return "Vào ca muộn hơn giờ quy định"
+        case .early: return "Về trước giờ kết thúc ca"
+        case .overtime: return "Làm thêm trước hoặc sau giờ làm"
+        case .sunday: return "Đi làm vào ngày Chủ nhật"
+        case .night: return "Ca đêm từ 19:30 đến 07:30 hôm sau"
+        case .gate: return "Ra ngoài cổng công ty trong giờ làm"
+        case .attendance: return "Bổ sung giờ vào, giờ ra còn thiếu"
+        }
+    }
+
+    /// The sheet's groups: away from work, the hours of the shift, extra work.
+    static let pickerGroups: [RequestKindGroup<RequestFormKind>] = [
+        RequestKindGroup(title: "Vắng mặt", kinds: [.leave, .business, .gate]),
+        RequestKindGroup(title: "Giờ công", kinds: [.late, .early, .attendance]),
+        RequestKindGroup(title: "Làm thêm", kinds: [.overtime, .sunday, .night]),
+    ]
+
+    /// `pickerGroups` limited to the kinds the form offers, in the groups'
+    /// order; empty groups are dropped and an offered kind in no group gets a
+    /// last "Khác" group, so every kind stays reachable.
+    static func offeredPickerGroups(_ offered: [RequestFormKind]) -> [RequestKindGroup<RequestFormKind>] {
+        var groups = pickerGroups.compactMap { group -> RequestKindGroup<RequestFormKind>? in
+            let kinds = group.kinds.filter { offered.contains($0) }
+            return kinds.isEmpty ? nil : RequestKindGroup(title: group.title, kinds: kinds)
+        }
+        let grouped = Set(groups.flatMap { $0.kinds })
+        var others: [RequestFormKind] = []
+        for kind in offered where !grouped.contains(kind) && !others.contains(kind) { others.append(kind) }
+        if !others.isEmpty { groups.append(RequestKindGroup(title: "Khác", kinds: others)) }
+        return groups
+    }
+}
+
+/// A titled group of kinds in the "Loại đơn" sheet.
+struct RequestKindGroup<Kind: Hashable>: Identifiable {
+    let title: String
+    let kinds: [Kind]
+    var id: String { title }
 }
 
 /// Someone a manager can create the request for (`ManagedRequestEmployee`).
