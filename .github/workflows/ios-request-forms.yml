@@ -132,8 +132,9 @@ jobs:
             KINDS="list list-join list-error schedule detail-online detail-join detail-office detail-extend mine mine-past mine-empty"
           else
             ARG=-UITestRequestFormPreview
-            # The order of the form's type grid.
-            KINDS="leave business late early overtime sunday gate attendance"
+            # The order of the form's type grid; sunday-break: Làm chủ
+            # nhật's Nghỉ giữa ca closed, then its wheels open.
+            KINDS="leave business late early overtime sunday sunday-break gate attendance"
           fi
           for KIND in $KINDS; do
             N=$((N + 1))

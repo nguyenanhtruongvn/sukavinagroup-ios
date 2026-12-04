@@ -552,12 +552,17 @@ struct EmployeeRequest: Codable, Identifiable, Equatable {
     let businessExpense: Double?
     let businessLunchMeal: Bool?
     let businessDinnerMeal: Bool?
+    /// Làm chủ nhật: the mid-shift break in minutes ("Nghỉ giữa ca"), taken
+    /// off the day's overtime. Nil from older servers, from requests sent by
+    /// older apps and in caches written before it existed (an optional, so
+    /// it is decoded only if present).
+    let breakMinutes: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, reason, status, createdAt, dueAt, decisionNote, autoApproved, employee
         case groupId, groupMembers, createdBy
         case storedKind = "kind"
-        case sundayWork
+        case sundayWork, breakMinutes
         case businessDestination, businessTransport, businessDistanceKm, businessExpense, businessLunchMeal, businessDinnerMeal
         case from = "startsAt"
         case to = "endsAt"
@@ -578,6 +583,32 @@ struct RequestBody: Encodable {
     /// Used only by the batch endpoint. The ordinary endpoint ignores it so
     /// older server versions remain compatible with a request for yourself.
     let employeeIds: [String]?
+    /// Nghỉ giữa ca, Làm chủ nhật only; nil (left out of the JSON) for every
+    /// other kind.
+    let breakMinutes: Int?
+
+    /// The body `EmployeeRequestStore.submit` sends (also written by the
+    /// DEBUG form preview as what would be sent).
+    static func make(
+        kind: EmployeeRequestKind, from: Date, to: Date, reason: String,
+        destination: String?, transport: String?, distanceKm: Double?, expense: Double?,
+        lunchMeal: Bool?, dinnerMeal: Bool?, employeeIds: [String]?, breakMinutes: Int?
+    ) -> RequestBody {
+        RequestBody(
+            kind: kind.rawValue,
+            startsAt: from,
+            endsAt: to,
+            reason: reason,
+            businessDestination: destination,
+            businessTransport: transport,
+            businessDistanceKm: distanceKm,
+            businessExpense: expense,
+            businessLunchMeal: lunchMeal,
+            businessDinnerMeal: dinnerMeal,
+            employeeIds: employeeIds,
+            breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
+        )
+    }
 }
 struct ManagedRequestEmployee: Codable, Identifiable, Equatable, RequestRecipient {
     let id: String
@@ -943,24 +974,19 @@ final class EmployeeRequestStore: ObservableObject {
     }
 
     /// Nil on success, otherwise the message to show in the form (which stays open).
-    func submit(token: String?, kind: EmployeeRequestKind, from: Date, to: Date, reason: String, destination: String? = nil, transport: String? = nil, distanceKm: Double? = nil, expense: Double? = nil, lunchMeal: Bool? = nil, dinnerMeal: Bool? = nil, employeeIds: [String]? = nil) async -> String? {
+    func submit(token: String?, kind: EmployeeRequestKind, from: Date, to: Date, reason: String, destination: String? = nil, transport: String? = nil, distanceKm: Double? = nil, expense: Double? = nil, lunchMeal: Bool? = nil, dinnerMeal: Bool? = nil, employeeIds: [String]? = nil, breakMinutes: Int? = nil) async -> String? {
         guard let token else { return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." }
         do {
             loadTask?.cancel()
             loadTask = nil
             loadTaskID = nil
-            let body = RequestBody(
-                kind: kind.rawValue,
-                startsAt: from,
-                endsAt: to,
-                reason: reason,
-                businessDestination: destination,
-                businessTransport: transport,
-                businessDistanceKm: distanceKm,
-                businessExpense: expense,
-                businessLunchMeal: lunchMeal,
-                businessDinnerMeal: dinnerMeal,
-                employeeIds: employeeIds
+            // The single and the batch (employeeIds) endpoint get the same
+            // body; breakMinutes only for Làm chủ nhật.
+            let body = RequestBody.make(
+                kind: kind, from: from, to: to, reason: reason,
+                destination: destination, transport: transport, distanceKm: distanceKm,
+                expense: expense, lunchMeal: lunchMeal, dinnerMeal: dinnerMeal,
+                employeeIds: employeeIds, breakMinutes: breakMinutes
             )
             let created: [EmployeeRequest]
             if employeeIds != nil {
@@ -1284,12 +1310,14 @@ struct RequestsView: View {
         expense: Double?,
         lunchMeal: Bool?,
         dinnerMeal: Bool?,
-        employeeIds: [String]?
+        employeeIds: [String]?,
+        breakMinutes: Int?
     ) async -> String? {
         await store.submit(
             token: session.token, kind: kind, from: from, to: to, reason: reason,
             destination: destination, transport: transport, distanceKm: distance,
-            expense: expense, lunchMeal: lunchMeal, dinnerMeal: dinnerMeal, employeeIds: employeeIds
+            expense: expense, lunchMeal: lunchMeal, dinnerMeal: dinnerMeal, employeeIds: employeeIds,
+            breakMinutes: breakMinutes
         )
     }
 }
@@ -1453,16 +1481,21 @@ struct RequestCard: View {
     private var requestPeriod: some View {
         // Two labelled rows remain unambiguous even when the dates span days.
         VStack(alignment: .leading, spacing: 6) {
-            requestPeriodLine("Từ", request.from)
-            requestPeriodLine("Đến", request.to)
+            requestPeriodLine("Từ", request.from.requestDateTimeText)
+            requestPeriodLine("Đến", request.to.requestDateTimeText)
+            // Làm chủ nhật: "Nghỉ giữa ca: 1 giờ"; nothing when the request
+            // has no recorded break (older servers and apps).
+            if let breakText = RequestFormRules.breakDetailValue(kind: request.kind.form, minutes: request.breakMinutes) {
+                requestPeriodLine("Nghỉ giữa ca", breakText)
+            }
         }
     }
 
-    private func requestPeriodLine(_ title: String, _ date: Date) -> some View {
+    private func requestPeriodLine(_ title: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(title + ":")
                 .font(.subheadline.weight(.semibold))
-            Text(date.requestDateTimeText)
+            Text(value)
                 .font(.subheadline)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
@@ -1620,7 +1653,10 @@ private struct MealToggleButtonStyle: ButtonStyle {
 /// point (Requests tab, "Tạo lại đơn" from Notifications) must present this,
 /// never `RequestComposer` directly: Notifications used to, on iOS 17 too.
 struct PlatformRequestComposer: View {
-    typealias Submit = (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
+    /// Kind, start, end, reason, the Công tác fields (destination,
+    /// transport, km, expense, lunch, dinner), the people (nil: the user)
+    /// and Nghỉ giữa ca (Làm chủ nhật only, else nil).
+    typealias Submit = (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
 
     let template: EmployeeRequest?
     let submit: Submit
@@ -1980,7 +2016,7 @@ private struct LegacyRequestComposerUIKitView: UIViewControllerRepresentable {
     let workStartTime: String?
     let workEndTime: String?
     let template: EmployeeRequest?
-    let submit: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
+    let submit: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
 
     func makeUIViewController(context: Context) -> UINavigationController {
         UINavigationController(rootViewController: LegacyRequestComposerController(
@@ -2004,7 +2040,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     private let workStartTime: String?
     private let workEndTime: String?
     private let template: EmployeeRequest?
-    private let submitRequest: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
+    private let submitRequest: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
     private let scrollView = LegacyFormScrollView()
     private let stack = UIStackView()
     /// Bắt đầu / Kết thúc (Giờ vào / Giờ ra without attendance data), the
@@ -2026,6 +2062,11 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     private var durationMinutes = RequestFormRules.defaultDurationMinutes
     private let durationControl = DatePopoverControl()
     private let durationValueLabel = UILabel()
+    /// Nghỉ giữa ca (Làm chủ nhật only), on Thời lượng's wheels from 00:00
+    /// ("Không nghỉ"); 1 giờ, or the template's own.
+    private var breakMinutes = RequestFormRules.defaultBreakMinutes
+    private let breakControl = DatePopoverControl()
+    private let breakValueLabel = UILabel()
     private let destinationField = LegacyInsetTextField()
     private let distanceField = LegacyInsetTextField()
     private let expenseField = UITextField()
@@ -2075,7 +2116,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
 
     init(
         token: String?, session: SessionStore, store: EmployeeRequestStore, workStartTime: String?, workEndTime: String?, template: EmployeeRequest?,
-        submit: @escaping (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
+        submit: @escaping (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
     ) {
         self.token = token
         self.session = session
@@ -2097,6 +2138,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             )
             reasonView.text = prefill.reason
             if let minutes = prefill.durationMinutes { durationMinutes = minutes }
+            breakMinutes = RequestFormRules.breakMinutes(fromTemplate: template.breakMinutes)
             destinationField.text = template.businessDestination
             distanceField.text = template.businessDistanceKm.map(Self.numberText)
             expenseField.text = template.businessExpense.map(Self.numberText)
@@ -2237,6 +2279,27 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         durationValueLabel.font = LegacyRequestStyle.digits(.headline, .bold)
         durationValueLabel.adjustsFontForContentSizeCategory = true
         durationValueLabel.textColor = .label
+
+        // Nghỉ giữa ca: the same wheels, from 00:00 ("Không nghỉ").
+        breakControl.minuteInterval = RequestFormRules.breakStep
+        breakControl.minimumDate = DurationClock.date(forMinutes: RequestFormRules.breakRange.lowerBound, calendar: calendar)
+        breakControl.maximumDate = DurationClock.date(forMinutes: RequestFormRules.breakRange.upperBound, calendar: calendar)
+        breakControl.accessibilityLabel = "Nghỉ giữa ca"
+        breakControl.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.breakMinutes = DurationClock.minutes(
+                from: self.breakControl.date,
+                step: RequestFormRules.breakStep,
+                range: RequestFormRules.breakRange,
+                calendar: VietnamTime.calendar
+            )
+            self.scheduleEdited = true
+            self.renderBreak()
+            self.renderValidation()
+        }, for: .valueChanged)
+        breakValueLabel.font = LegacyRequestStyle.digits(.headline, .bold)
+        breakValueLabel.adjustsFontForContentSizeCategory = true
+        breakValueLabel.textColor = .label
 
         recipientsButton.accessibilityLabel = "Tạo đơn cho"
         recipientsButton.addTarget(self, action: #selector(showRecipients), for: .touchUpInside)
@@ -2453,12 +2516,17 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         } else {
             stack.addArrangedSubview(timeRangeSection(dateTitle))
         }
+        if kind == .sunday {
+            // Under Bắt đầu / Kết thúc, as on iOS 18+.
+            stack.addArrangedSubview(section("Nghỉ giữa ca", icon: "cup.and.saucer", [breakTile()]))
+        }
         if kind == .business {
             stack.addArrangedSubview(businessSection())
         }
         stack.addArrangedSubview(section("Nội dung đơn", icon: "text.alignleft", [reasonHolder]))
         updateDateRowAxes()
         renderDuration()
+        renderBreak()
         updateRecipientsTitle()
         renderValidation()
     }
@@ -2664,6 +2732,30 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         durationControl.accessibilityValue = title
         let clock = DurationClock.date(forMinutes: durationMinutes, calendar: VietnamTime.calendar)
         if durationControl.date != clock { durationControl.date = clock }
+    }
+
+    /// The Nghỉ giữa ca tile, as Thời lượng's (`breakControl`).
+    private func breakTile() -> UIView {
+        let icon = LegacyRequestStyle.symbol("cup.and.saucer", .body, weight: .regular, color: UIColor(kind.color))
+        let chevron = LegacyRequestStyle.symbol("chevron.down", .caption1, weight: .bold, color: LegacyRequestStyle.muted)
+        let top = UIStackView(arrangedSubviews: [icon, LegacyRequestStyle.spacer(), chevron])
+        top.alignment = .center
+        let caption = LegacyRequestStyle.label("Nghỉ giữa ca", LegacyRequestStyle.font(.caption1), color: LegacyRequestStyle.muted)
+        let content = UIStackView(arrangedSubviews: [top, caption, breakValueLabel])
+        content.axis = .vertical
+        content.spacing = 7
+        return LegacyRequestStyle.makeTappableCard(
+            content, control: breakControl,
+            insets: NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12), radius: 14
+        )
+    }
+
+    private func renderBreak() {
+        let title = RequestFormRules.breakTitle(minutes: breakMinutes)
+        breakValueLabel.text = title
+        breakControl.accessibilityValue = title
+        let clock = DurationClock.date(forMinutes: breakMinutes, calendar: VietnamTime.calendar)
+        if breakControl.date != clock { breakControl.date = clock }
     }
 
     /// Xác nhận giờ công: GIỜ VÀO and GIỜ RA side by side (one over the
@@ -2938,7 +3030,8 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
                 recipientsLoaded: recipientsLoaded,
                 selectedRecipientCount: selectedRecipientIDs.count,
                 existingRequests: store.activeOwnRequests(employeeCode: session.profile?.employeeCode),
-                includesSelf: !recipientsLoaded || store.managedEmployees.contains { $0.isSelf && selectedRecipientIDs.contains($0.id) }
+                includesSelf: !recipientsLoaded || store.managedEmployees.contains { $0.isSelf && selectedRecipientIDs.contains($0.id) },
+                breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
             ),
             calendar: VietnamTime.calendar
         )
@@ -2974,11 +3067,13 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             distanceText: distanceField.text ?? "", lunchMeal: lunchMeal, dinnerMeal: dinnerMeal
         )
         let recipients = recipientsLoaded ? Array(selectedRecipientIDs) : nil
+        // Nghỉ giữa ca only for Làm chủ nhật (nil leaves it out).
+        let sentBreak = RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
         isSending = true
         renderValidation()
         Task { [weak self] in
             guard let self else { return }
-            let error = await submitRequest(kind, dates.start, dates.end, submittedReason, business.destination, business.transport, business.distanceKm, nil, business.lunchMeal, business.dinnerMeal, recipients)
+            let error = await submitRequest(kind, dates.start, dates.end, submittedReason, business.destination, business.transport, business.distanceKm, nil, business.lunchMeal, business.dinnerMeal, recipients, sentBreak)
             guard !Task.isCancelled else { return }
             isSending = false
             renderValidation()
@@ -3337,6 +3432,8 @@ struct RequestComposer: View {
     /// Set once on the first meal change, for the unsaved-input check.
     @State private var mealsEdited = false
     @State private var durationMinutes = 30
+    /// Nghỉ giữa ca (Làm chủ nhật only): 1 giờ, or the template's own.
+    @State private var breakMinutes = RequestFormRules.defaultBreakMinutes
     @FocusState private var reasonFocused: Bool
     @State private var leaveScheduleWasInitialized = false
     @FocusState private var focusedInput: RequestInputFocus?
@@ -3347,7 +3444,7 @@ struct RequestComposer: View {
         case expense
     }
     /// Returns nil on success, otherwise the reason the server rejected it.
-    let submit: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
+    let submit: (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
     @State private var isSubmitting = false
     @State private var submitError: String?
     /// Typed content when the form opened; once it changes, a swipe down no
@@ -3369,7 +3466,7 @@ struct RequestComposer: View {
 
     init(
         template: EmployeeRequest? = nil,
-        submit: @escaping (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?) async -> String?
+        submit: @escaping (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
     ) {
         self.template = template
         self.submit = submit
@@ -3394,6 +3491,7 @@ struct RequestComposer: View {
         if let minutes = prefill.durationMinutes {
             _durationMinutes = State(initialValue: minutes)
         }
+        _breakMinutes = State(initialValue: RequestFormRules.breakMinutes(fromTemplate: template.breakMinutes))
         // Keep the template's own times on the first render.
         _leaveScheduleWasInitialized = State(initialValue: true)
         _keepTemplateAttendanceTimes = State(initialValue: template.kind == .attendance)
@@ -3419,6 +3517,8 @@ struct RequestComposer: View {
     /// "30 phút", "2 giờ", "1 giờ 30 phút": shown, and sent at the head of
     /// the reason, where `RequestReasonPrefill` reads it back.
     private var durationDescription: String { DurationClock.title(minutes: durationMinutes) }
+    /// "Không nghỉ", "1 giờ", "1 giờ 30 phút".
+    private var breakDescription: String { RequestFormRules.breakTitle(minutes: breakMinutes) }
     private var workStartTime: String? { session.dashboard?.workStartTime }
     private var workEndTime: String? { session.dashboard?.workEndTime }
     private var recipientSummary: String {
@@ -3581,7 +3681,8 @@ struct RequestComposer: View {
                 recipientsLoaded: directory.loaded,
                 selectedRecipientCount: selectedRecipientIDs.count,
                 existingRequests: requestStore.activeOwnRequests(employeeCode: session.profile?.employeeCode),
-                includesSelf: !directory.loaded || directory.employees.contains { $0.isSelf && selectedRecipientIDs.contains($0.id) }
+                includesSelf: !directory.loaded || directory.employees.contains { $0.isSelf && selectedRecipientIDs.contains($0.id) },
+                breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
             ),
             calendar: VietnamTime.calendar
         )
@@ -3863,6 +3964,11 @@ struct RequestComposer: View {
                     }
                     if kind == .sunday {
                         requestTimeRange(title: "Thời gian làm chủ nhật", icon: "calendar.badge.clock")
+                        // Under Bắt đầu / Kết thúc, on Thời lượng's wheels.
+                        VStack(alignment: .leading, spacing: 12) {
+                            composerLabel("Nghỉ giữa ca", icon: "cup.and.saucer")
+                            breakTile
+                        }
                     }
                     if kind == .leave {
                         requestTimeRange(title: "Thời gian xin nghỉ", icon: "calendar.badge.clock")
@@ -4063,7 +4169,9 @@ struct RequestComposer: View {
                                 kind: kind.form, destination: destination, transport: transport,
                                 distanceText: distanceKm, lunchMeal: meals.lunch, dinnerMeal: meals.dinner
                             )
-                            let error = await submit(kind, dates.from, dates.to, submissionReason, business.destination, business.transport, business.distanceKm, nil, business.lunchMeal, business.dinnerMeal, employeeIDs)
+                            // Nghỉ giữa ca only for Làm chủ nhật (nil leaves it out).
+                            let sentBreak = RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
+                            let error = await submit(kind, dates.from, dates.to, submissionReason, business.destination, business.transport, business.distanceKm, nil, business.lunchMeal, business.dinnerMeal, employeeIDs, sentBreak)
                             isSubmitting = false
                             if let error {
                                 submitError = error
@@ -4272,6 +4380,59 @@ struct RequestComposer: View {
             }
         )
     }
+
+    /// Nghỉ giữa ca as Thời lượng's tile and wheels (`DurationClock`, 5-minute
+    /// steps), from 00:00, shown as "Không nghỉ".
+    private var breakTile: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Image(systemName: "cup.and.saucer")
+                    .foregroundStyle(kind.color)
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(AppTheme.muted)
+            }
+            Text("Nghỉ giữa ca")
+                .font(.caption)
+                .foregroundStyle(AppTheme.muted)
+            Text(breakDescription)
+                .font(.headline.weight(.bold).monospacedDigit())
+                .foregroundStyle(.primary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .overlay(DatePopoverButton(
+            selection: breakClock,
+            minuteInterval: RequestFormRules.breakStep,
+            minimum: DurationClock.date(forMinutes: RequestFormRules.breakRange.lowerBound, calendar: VietnamTime.calendar),
+            maximum: DurationClock.date(forMinutes: RequestFormRules.breakRange.upperBound, calendar: VietnamTime.calendar),
+            accessibilityLabel: "Nghỉ giữa ca",
+            accessibilityValue: breakDescription
+        ))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    /// `breakMinutes` as the time the wheels show ("01:00").
+    private var breakClock: Binding<Date> {
+        Binding(
+            get: { DurationClock.date(forMinutes: breakMinutes, calendar: VietnamTime.calendar) },
+            set: {
+                let minutes = DurationClock.minutes(
+                    from: $0,
+                    step: RequestFormRules.breakStep,
+                    range: RequestFormRules.breakRange,
+                    calendar: VietnamTime.calendar
+                )
+                if minutes != breakMinutes { scheduleEdited = true }
+                breakMinutes = minutes
+            }
+        )
+    }
 }
 
 #if DEBUG
@@ -4285,6 +4446,8 @@ struct RequestComposer: View {
 /// the app writes `ready-N` when page N is on screen, the job takes the
 /// screenshot and writes `next-N`, the app scrolls one page; `done` at the
 /// end. Nothing is ever sent: the submit callback refuses.
+/// `sunday-break` opens Làm chủ nhật and shoots its Nghỉ giữa ca field
+/// closed, then with its wheels open.
 @MainActor
 enum RequestFormPreview {
     /// The type the form opens with (as if tapped), nil outside the preview.
@@ -4293,15 +4456,21 @@ enum RequestFormPreview {
     static var attendance: AttendanceMonth?
 
     static func present(kindName: String, session: SessionStore, presenter: UIViewController) {
-        guard let chosen = EmployeeRequestKind(rawValue: kindName) else { return }
+        let parts = kindName.split(separator: "-", maxSplits: 1).map(String.init)
+        guard let first = parts.first, let chosen = EmployeeRequestKind(rawValue: first) else { return }
+        let extra = parts.count > 1 ? parts[1] : ""
         kind = chosen
         attendance = madeUpAttendance()
-        let composer = PlatformRequestComposer(template: nil) { _, _, _, _, _, _, _, _, _, _, _ in
+        let composer = PlatformRequestComposer(template: nil) { _, _, _, _, _, _, _, _, _, _, _, _ in
             "Bản xem trước: đơn không được gửi."
         }
         let host = UIHostingController(rootView: composer.sessionEnvironment(session))
         presenter.present(host, animated: false)
-        runShots(in: host)
+        if extra == "break" {
+            runBreakShots(in: host)
+        } else {
+            runShots(in: host)
+        }
     }
 
     private static func madeUpAttendance() -> AttendanceMonth? {
@@ -4369,6 +4538,54 @@ enum RequestFormPreview {
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
             }
+            mark("done")
+        }
+    }
+
+    /// Marks page N ready and waits for the job's screenshot.
+    private static func shoot(_ host: UIViewController, page: Int) async {
+        host.view.window?.endEditing(true)
+        mark("ready-\(page)")
+        var waited = 0
+        while !exists("next-\(page)") && waited < 400 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            waited += 1
+        }
+    }
+
+    private static func control(labelled label: String, in view: UIView) -> DatePopoverControl? {
+        if let control = view as? DatePopoverControl, control.accessibilityLabel == label { return control }
+        for subview in view.subviews {
+            if let found = control(labelled: label, in: subview) { return found }
+        }
+        return nil
+    }
+
+    /// Nghỉ giữa ca scrolled into view, closed, then its wheels open (as a
+    /// tap opens them); closed again at the end. Nothing is sent.
+    private static func runBreakShots(in host: UIViewController) {
+        guard let markers else { return }
+        try? FileManager.default.removeItem(at: markers)
+        try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let field = control(labelled: "Nghỉ giữa ca", in: host.view) else {
+                mark("done")
+                return
+            }
+            if let scroll = formScrollView(in: host.view) {
+                let rect = field.convert(field.bounds, to: scroll).insetBy(dx: 0, dy: -140)
+                scroll.scrollRectToVisible(rect, animated: false)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }
+            await shoot(host, page: 0)
+            field.sendActions(for: .touchUpInside)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await shoot(host, page: 1)
+            if let popover = host.presentedViewController as? DatePopoverController {
+                popover.dismiss(animated: false)
+            }
+            try? await Task.sleep(nanoseconds: 800_000_000)
             mark("done")
         }
     }

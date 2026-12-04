@@ -198,6 +198,73 @@ final class RequestFormRulesTests: XCTestCase {
         )
     }
 
+    func testSundayBreakMustBeShorterThanTheRequest() throws {
+        // Sunday 15/11/2026, 07:30–16:30 (9 giờ).
+        let start = try date("2026-11-15T07:30:00+07:00")
+        let end = try date("2026-11-15T16:30:00+07:00")
+        var sunday = draft(.sunday, start: start, end: end)
+        XCTAssertNil(RequestFormRules.missingRequirement(sunday, calendar: calendar))
+        sunday.breakMinutes = RequestFormRules.defaultBreakMinutes
+        XCTAssertNil(RequestFormRules.missingRequirement(sunday, calendar: calendar))
+        sunday.breakMinutes = 0
+        XCTAssertNil(RequestFormRules.missingRequirement(sunday, calendar: calendar))
+        sunday.breakMinutes = 535
+        XCTAssertNil(RequestFormRules.missingRequirement(sunday, calendar: calendar))
+        sunday.breakMinutes = 540
+        XCTAssertEqual(RequestFormRules.missingRequirement(sunday, calendar: calendar), "Nghỉ giữa ca phải ngắn hơn thời gian làm chủ nhật.")
+        sunday.breakMinutes = 600
+        XCTAssertEqual(RequestFormRules.missingRequirement(sunday, calendar: calendar), RequestFormRules.breakTooLongMessage)
+        // Before the reason check: the break is what has to change.
+        sunday.reason = "ngắn"
+        XCTAssertEqual(RequestFormRules.missingRequirement(sunday, calendar: calendar), RequestFormRules.breakTooLongMessage)
+        // Only Làm chủ nhật has a break.
+        var overtime = draft(.overtime, start: start, end: start.addingTimeInterval(30 * 60))
+        overtime.breakMinutes = 600
+        XCTAssertNil(RequestFormRules.missingRequirement(overtime, calendar: calendar))
+
+        XCTAssertTrue(RequestFormRules.breakFits(0, start: start, end: end))
+        XCTAssertTrue(RequestFormRules.breakFits(539, start: start, end: end))
+        XCTAssertFalse(RequestFormRules.breakFits(540, start: start, end: end))
+        XCTAssertFalse(RequestFormRules.breakFits(-5, start: start, end: end))
+        XCTAssertFalse(RequestFormRules.breakFits(0, start: start, end: start))
+    }
+
+    func testSundayBreakTextPrefillAndPayload() {
+        XCTAssertEqual(RequestFormRules.breakTitle(minutes: 0), "Không nghỉ")
+        XCTAssertEqual(RequestFormRules.breakTitle(minutes: 30), "30 phút")
+        XCTAssertEqual(RequestFormRules.breakTitle(minutes: 60), "1 giờ")
+        XCTAssertEqual(RequestFormRules.breakTitle(minutes: 90), "1 giờ 30 phút")
+
+        XCTAssertEqual(RequestFormRules.defaultBreakMinutes, 60)
+        XCTAssertEqual(RequestFormRules.breakRange, 0...1435)
+        XCTAssertEqual(RequestFormRules.breakStep, 5)
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: nil), 60)
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: 0), 0)
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: 45), 45)
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: -10), 60)
+
+        XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .sunday, minutes: 60), 60)
+        XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .sunday, minutes: 0), 0)
+        for kind in [RequestFormKind.leave, .late, .early, .overtime, .business, .attendance, .gate] {
+            XCTAssertNil(RequestFormRules.sentBreakMinutes(kind: kind, minutes: 60))
+            XCTAssertNil(RequestFormRules.breakDetailValue(kind: kind, minutes: 60))
+        }
+
+        // Shown as "Nghỉ giữa ca: 1 giờ" in the request's details.
+        XCTAssertEqual(RequestFormRules.breakDetailValue(kind: .sunday, minutes: 60), "1 giờ")
+        XCTAssertEqual(RequestFormRules.breakDetailValue(kind: .sunday, minutes: 30), "30 phút")
+        XCTAssertEqual(RequestFormRules.breakDetailValue(kind: .sunday, minutes: 90), "1 giờ 30 phút")
+        XCTAssertEqual(RequestFormRules.breakDetailValue(kind: .sunday, minutes: 0), "Không nghỉ")
+        XCTAssertNil(RequestFormRules.breakDetailValue(kind: .sunday, minutes: nil))
+
+        // The wheels: 00:00 is "Không nghỉ", 01:30 is 1 giờ 30 phút.
+        let calendar = VietnamTime.calendar
+        let zero = DurationClock.date(forMinutes: 0, calendar: calendar)
+        XCTAssertEqual(DurationClock.minutes(from: zero, step: RequestFormRules.breakStep, range: RequestFormRules.breakRange, calendar: calendar), 0)
+        let ninety = DurationClock.date(forMinutes: 90, calendar: calendar)
+        XCTAssertEqual(DurationClock.minutes(from: ninety, step: RequestFormRules.breakStep, range: RequestFormRules.breakRange, calendar: calendar), 90)
+    }
+
     func testBusinessFieldsOnlyForBusiness() {
         let leave = RequestFormRules.businessFields(kind: .leave, destination: "X", transport: "personal_vehicle", distanceText: "3", lunchMeal: true, dinnerMeal: true)
         XCTAssertNil(leave.destination)
