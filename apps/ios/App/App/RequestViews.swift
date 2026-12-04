@@ -1859,7 +1859,7 @@ private final class LegacyRequestKindCard: UIControl {
     private let iconView = UIImageView()
     private let titleLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(16, .heavy, relativeTo: .headline), color: .label, lines: 1)
     private let descriptionLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(12, .regular, relativeTo: .caption1), color: LegacyRequestStyle.muted, lines: 1)
-    private let pill = UIView()
+    private let pill = LegacyCapsuleView()
     private var kind: EmployeeRequestKind?
 
     override init(frame: CGRect) {
@@ -1937,19 +1937,16 @@ private final class LegacyRequestKindCard: UIControl {
         hug.priority = .defaultLow
         let pillHug = pill.heightAnchor.constraint(equalToConstant: 34)
         pillHug.priority = .defaultLow
-        NSLayoutConstraint.activate([hug, pillHug])
+        // The pill only as wide as its content; the texts take the rest.
+        let pillWidth = pill.widthAnchor.constraint(equalToConstant: 0)
+        pillWidth.priority = UILayoutPriority(260)
+        NSLayoutConstraint.activate([hug, pillHug, pillWidth])
 
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
 
     required init?(coder: NSCoder) { nil }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        pill.layer.cornerRadius = pill.bounds.height / 2
-        pill.layer.shadowPath = UIBezierPath(roundedRect: pill.bounds, cornerRadius: pill.bounds.height / 2).cgPath
-    }
 
     override var isHighlighted: Bool {
         didSet { alpha = isHighlighted ? 0.72 : 1 }
@@ -1984,6 +1981,15 @@ private final class LegacyRequestKindCard: UIControl {
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         applyColors()
+    }
+}
+
+/// A capsule ("Đổi"): rounded and shadowed from its own size after layout.
+private final class LegacyCapsuleView: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
     }
 }
 
