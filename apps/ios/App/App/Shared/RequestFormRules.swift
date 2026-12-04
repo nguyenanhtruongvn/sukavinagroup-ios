@@ -10,10 +10,21 @@ import Foundation
 /// The request kinds as the form rules see them (`EmployeeRequestKind` in the
 /// app maps to this; same raw values as the API).
 enum RequestFormKind: String {
-    case leave, late, early, overtime, business, attendance, gate, sunday
+    case leave, late, early, overtime, business, attendance, gate, sunday, night
 
     /// Đi trễ, Về sớm and Làm thêm giờ are entered as a duration.
     var usesDuration: Bool { self == .late || self == .early || self == .overtime }
+
+    /// The kind shown in the app for a request as the API returns it. The
+    /// API stores Làm chủ nhật and Làm ca đêm as "overtime" with
+    /// `sundayWork` / `nightWork` (so released apps still decode the list);
+    /// both flags are optional: older servers and caches have neither.
+    static func shownRawValue(storedKind: String, sundayWork: Bool?, nightWork: Bool?) -> String {
+        guard storedKind == RequestFormKind.overtime.rawValue else { return storedKind }
+        if sundayWork == true { return RequestFormKind.sunday.rawValue }
+        if nightWork == true { return RequestFormKind.night.rawValue }
+        return storedKind
+    }
 }
 
 /// Someone a manager can create the request for (`ManagedRequestEmployee`).
@@ -149,6 +160,35 @@ enum RequestFormRules {
         return calendar.date(byAdding: .day, value: daysToSunday, to: today) ?? today
     }
 
+    // MARK: Làm ca đêm
+
+    /// The night shift starts at 19:30 and ends at 07:30 the next morning.
+    static let nightStartHour = 19, nightStartMinute = 30
+    static let nightEndHour = 7, nightEndMinute = 30
+    /// The server accepts a Làm ca đêm request of at most 24 giờ.
+    static let nightMaxMinutes = 24 * 60
+    static let nightTooLongMessage = "Đơn làm ca đêm không được quá 24 giờ."
+    /// The length kept when the start moves and the current one is not
+    /// positive (as on Android).
+    static let nightFallbackMinutes = 12 * 60
+
+    /// 19:30 today to 07:30 the next day.
+    static func nightDefaults(now: Date, calendar: Calendar) -> (start: Date, end: Date) {
+        let today = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(24 * 60 * 60)
+        let start = calendar.date(bySettingHour: nightStartHour, minute: nightStartMinute, second: 0, of: today) ?? today
+        let end = calendar.date(bySettingHour: nightEndHour, minute: nightEndMinute, second: 0, of: tomorrow) ?? tomorrow
+        return (start, end)
+    }
+
+    /// A new start keeps the request's length, so the end moves with it and
+    /// stays on the next morning. A length that is not positive becomes
+    /// 12 giờ.
+    static func nightEndAfterStartChange(previousStart: Date, previousEnd: Date, start: Date) -> Date {
+        let length = previousEnd.timeIntervalSince(previousStart)
+        return start.addingTimeInterval(length > 0 ? length : TimeInterval(nightFallbackMinutes * 60))
+    }
+
     /// The times a newly chosen kind starts from, or nil to keep the current
     /// ones. `durationMinutes` is set for the duration kinds.
     static func defaults(
@@ -161,6 +201,9 @@ enum RequestFormRules {
         case .sunday:
             let sunday = nextSunday(from: now, calendar: calendar)
             return (shiftStart(workStart, on: sunday, calendar: calendar), shiftEnd(workEnd, on: sunday, calendar: calendar), nil)
+        case .night:
+            let night = nightDefaults(now: now, calendar: calendar)
+            return (night.start, night.end, nil)
         case .leave:
             let day = calendar.startOfDay(for: currentStart)
             return (shiftStart(workStart, on: day, calendar: calendar), shiftEnd(workEnd, on: day, calendar: calendar), nil)
@@ -279,16 +322,18 @@ enum RequestFormRules {
 
     /// A pending or approved request the new one may not overlap.
     struct ExistingRequest: Equatable {
-        /// The kind as the API stores it ("sunday" is stored as "overtime").
+        /// The kind as the API stores it ("sunday" and "night" are stored
+        /// as "overtime").
         var kind: String
         var start: Date
         var end: Date
         var approved: Bool
     }
 
-    /// The kind as the API stores it: Làm chủ nhật is an overtime request.
+    /// The kind as the API stores it: Làm chủ nhật and Làm ca đêm are
+    /// overtime requests (and overlap other overtime requests).
     static func storedKind(_ kind: RequestFormKind) -> String {
-        kind == .sunday ? RequestFormKind.overtime.rawValue : kind.rawValue
+        kind == .sunday || kind == .night ? RequestFormKind.overtime.rawValue : kind.rawValue
     }
 
     /// Lower-case names for "Trùng giờ với đơn …", as on the server.
@@ -347,8 +392,11 @@ enum RequestFormRules {
         if draft.recipientsLoaded && draft.selectedRecipientCount == 0 {
             return "Chọn ít nhất một người tạo đơn."
         }
-        if (draft.kind == .sunday || draft.kind == .overtime) && draft.end <= draft.start {
+        if (draft.kind == .sunday || draft.kind == .overtime || draft.kind == .night) && draft.end <= draft.start {
             return "Giờ kết thúc phải sau giờ bắt đầu."
+        }
+        if draft.kind == .night && draft.end.timeIntervalSince(draft.start) > TimeInterval(nightMaxMinutes * 60) {
+            return nightTooLongMessage
         }
         if draft.kind == .sunday, let minutes = draft.breakMinutes,
            !breakFits(minutes, start: draft.start, end: draft.end) {

@@ -220,7 +220,7 @@ final class CrashWalkTests: XCTestCase {
         app.swipeDown()
         if tapIfPresent("Tạo đơn mới") {
             check("Tạo đơn mới: open")
-            for kind in ["Xin nghỉ", "Công tác", "Đi trễ", "Về sớm", "Làm thêm giờ", "Làm chủ nhật", "Ra cổng", "Xác nhận giờ công"] {
+            for kind in ["Xin nghỉ", "Công tác", "Đi trễ", "Về sớm", "Làm thêm giờ", "Làm chủ nhật", "Làm ca đêm", "Ra cổng", "Xác nhận giờ công"] {
                 if tapIfPresent(kind, exactButtonOnly: false, allowForbiddenPrefix: kind == "Xác nhận giờ công") {
                     check("Tạo đơn mới: \(kind)")
                     if kind == "Công tác" {
@@ -229,6 +229,7 @@ final class CrashWalkTests: XCTestCase {
                 }
             }
             sundayBreak()
+            nightStart()
             if tapIfPresent("Tạo đơn cho") {
                 check("Tạo đơn cho: picker")
                 // Picker by team (many people): search, open a team; nothing chosen or sent.
@@ -268,6 +269,33 @@ final class CrashWalkTests: XCTestCase {
         check("Nghỉ giữa ca: wheels closed")
         // Back to the top for "Tạo đơn cho" (only if scrolled: a swipe down
         // at the top would pull the sheet).
+        if scrolled { app.swipeDown(); pause(1) }
+    }
+
+    /// Làm ca đêm: Bắt đầu's time opens its wheels and closes again; nothing
+    /// is chosen or sent ("Kết thúc" is never tapped: it is on the
+    /// forbidden list).
+    private func nightStart() {
+        guard tapIfPresent("Làm ca đêm") else { return }
+        check("Làm ca đêm: form")
+        let field = app.buttons["Bắt đầu, giờ"].firstMatch
+        guard field.waitForExistence(timeout: 3) else {
+            print("WALK: no Bắt đầu time on Làm ca đêm")
+            return
+        }
+        let scrolled = !onScreen(field)
+        if scrolled {
+            app.swipeUp(); pause(1.5)
+        }
+        guard onScreen(field) else { print("WALK: Làm ca đêm Bắt đầu not on screen"); return }
+        let point = CGPoint(x: field.frame.midX, y: field.frame.midY)
+        guard tapSafely(field) else { return }
+        pause(1.5)
+        check("Làm ca đêm: Bắt đầu wheels open")
+        // Closed with a tap on the field again, as Nghỉ giữa ca.
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+        pause(1.5)
+        check("Làm ca đêm: Bắt đầu wheels closed")
         if scrolled { app.swipeDown(); pause(1) }
     }
 

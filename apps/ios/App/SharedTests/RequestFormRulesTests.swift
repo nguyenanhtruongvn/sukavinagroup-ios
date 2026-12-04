@@ -245,7 +245,7 @@ final class RequestFormRulesTests: XCTestCase {
 
         XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .sunday, minutes: 60), 60)
         XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .sunday, minutes: 0), 0)
-        for kind in [RequestFormKind.leave, .late, .early, .overtime, .business, .attendance, .gate] {
+        for kind in [RequestFormKind.leave, .late, .early, .overtime, .business, .attendance, .gate, .night] {
             XCTAssertNil(RequestFormRules.sentBreakMinutes(kind: kind, minutes: 60))
             XCTAssertNil(RequestFormRules.breakDetailValue(kind: kind, minutes: 60))
         }
@@ -263,6 +263,147 @@ final class RequestFormRulesTests: XCTestCase {
         XCTAssertEqual(DurationClock.minutes(from: zero, step: RequestFormRules.breakStep, range: RequestFormRules.breakRange, calendar: calendar), 0)
         let ninety = DurationClock.date(forMinutes: 90, calendar: calendar)
         XCTAssertEqual(DurationClock.minutes(from: ninety, step: RequestFormRules.breakStep, range: RequestFormRules.breakRange, calendar: calendar), 90)
+    }
+
+    // MARK: Làm ca đêm
+
+    func testNightDefaultsAreTonightToTomorrowMorning() throws {
+        // Any time of the day: 19:30 today to 07:30 tomorrow, Vietnam time.
+        for now in ["2026-11-10T09:12:00+07:00", "2026-11-10T00:05:00+07:00", "2026-11-10T23:50:00+07:00"] {
+            let night = try XCTUnwrap(RequestFormRules.defaults(
+                for: .night, now: try date(now), currentStart: try date(now), workStart: "08:00", workEnd: "17:00", calendar: calendar
+            ))
+            XCTAssertEqual(night.start, try date("2026-11-10T19:30:00+07:00"))
+            XCTAssertEqual(night.end, try date("2026-11-11T07:30:00+07:00"))
+            XCTAssertNil(night.durationMinutes)
+        }
+        // The end of a month and of a year.
+        let newYearsEve = RequestFormRules.nightDefaults(now: try date("2026-12-31T10:00:00+07:00"), calendar: calendar)
+        XCTAssertEqual(newYearsEve.start, try date("2026-12-31T19:30:00+07:00"))
+        XCTAssertEqual(newYearsEve.end, try date("2027-01-01T07:30:00+07:00"))
+        XCTAssertFalse(RequestFormKind.night.usesDuration)
+    }
+
+    func testNightStartChangeKeepsTheLength() throws {
+        let start = try date("2026-11-10T19:30:00+07:00")
+        let end = try date("2026-11-11T07:30:00+07:00")
+        // One hour later: the end follows, still 12 giờ.
+        XCTAssertEqual(
+            RequestFormRules.nightEndAfterStartChange(previousStart: start, previousEnd: end, start: try date("2026-11-10T20:30:00+07:00")),
+            try date("2026-11-11T08:30:00+07:00")
+        )
+        // Another day: the end moves to the morning after it.
+        XCTAssertEqual(
+            RequestFormRules.nightEndAfterStartChange(previousStart: start, previousEnd: end, start: try date("2026-11-13T19:30:00+07:00")),
+            try date("2026-11-14T07:30:00+07:00")
+        )
+        // A length that is not positive becomes 12 giờ (as on Android).
+        XCTAssertEqual(RequestFormRules.nightEndAfterStartChange(previousStart: end, previousEnd: start, start: start), end)
+        XCTAssertEqual(RequestFormRules.nightEndAfterStartChange(previousStart: start, previousEnd: start, start: start), end)
+    }
+
+    func testNightValidation() throws {
+        let start = try date("2026-11-10T19:30:00+07:00")
+        XCTAssertNil(RequestFormRules.missingRequirement(draft(.night, start: start, end: try date("2026-11-11T07:30:00+07:00")), calendar: calendar))
+        // Any weekday, unlike Làm chủ nhật.
+        XCTAssertNil(RequestFormRules.missingRequirement(
+            draft(.night, start: try date("2026-11-15T19:30:00+07:00"), end: try date("2026-11-16T07:30:00+07:00")), calendar: calendar
+        ))
+        // The end must be after the start.
+        XCTAssertEqual(RequestFormRules.missingRequirement(draft(.night, start: start, end: start), calendar: calendar), "Giờ kết thúc phải sau giờ bắt đầu.")
+        XCTAssertEqual(
+            RequestFormRules.missingRequirement(draft(.night, start: start, end: start.addingTimeInterval(-60)), calendar: calendar),
+            "Giờ kết thúc phải sau giờ bắt đầu."
+        )
+        // At most 24 giờ, as the server.
+        XCTAssertNil(RequestFormRules.missingRequirement(draft(.night, start: start, end: start.addingTimeInterval(24 * 3600)), calendar: calendar))
+        XCTAssertEqual(
+            RequestFormRules.missingRequirement(draft(.night, start: start, end: start.addingTimeInterval(24 * 3600 + 60)), calendar: calendar),
+            "Đơn làm ca đêm không được quá 24 giờ."
+        )
+        XCTAssertEqual(RequestFormRules.nightTooLongMessage, "Đơn làm ca đêm không được quá 24 giờ.")
+        // The time comes before the reason.
+        var short = draft(.night, start: start, end: start.addingTimeInterval(30 * 3600))
+        short.reason = "ngắn"
+        XCTAssertEqual(RequestFormRules.missingRequirement(short, calendar: calendar), RequestFormRules.nightTooLongMessage)
+        short.end = start.addingTimeInterval(12 * 3600)
+        XCTAssertEqual(RequestFormRules.missingRequirement(short, calendar: calendar), "Nội dung đơn cần tối thiểu 10 ký tự.")
+        // No duration and no break: those fields stay off a night request.
+        var noDuration = draft(.night, start: start, end: start.addingTimeInterval(12 * 3600))
+        noDuration.durationMinutesText = nil
+        XCTAssertNil(RequestFormRules.missingRequirement(noDuration, calendar: calendar))
+        // Other kinds keep their own limits.
+        XCTAssertNil(RequestFormRules.missingRequirement(draft(.leave, start: start, end: start.addingTimeInterval(48 * 3600)), calendar: calendar))
+    }
+
+    func testNightOverlapsAsOvertime() throws {
+        XCTAssertEqual(RequestFormRules.storedKind(.night), "overtime")
+        XCTAssertEqual(RequestFormRules.storedKind(.sunday), "overtime")
+        XCTAssertEqual(RequestFormRules.storedKind(.overtime), "overtime")
+        XCTAssertEqual(RequestFormRules.storedKind(.leave), "leave")
+
+        let start = try date("2026-11-10T19:30:00+07:00")
+        let end = try date("2026-11-11T07:30:00+07:00")
+        var night = draft(.night, start: start, end: end)
+        // An overtime (or Sunday or night) request that shares time clashes.
+        night.existingRequests = [.init(kind: "overtime", start: try date("2026-11-10T17:00:00+07:00"), end: try date("2026-11-10T20:00:00+07:00"), approved: false)]
+        XCTAssertEqual(
+            RequestFormRules.missingRequirement(night, calendar: calendar),
+            "Trùng giờ với đơn làm thêm 17:00–20:00 ngày 10/11 (đang chờ duyệt)."
+        )
+        // Touching is not an overlap.
+        night.existingRequests = [.init(kind: "overtime", start: try date("2026-11-10T17:00:00+07:00"), end: start, approved: true)]
+        XCTAssertNil(RequestFormRules.missingRequirement(night, calendar: calendar))
+        // Another kind at the same time does not clash.
+        night.existingRequests = [.init(kind: "leave", start: start, end: end, approved: true)]
+        XCTAssertNil(RequestFormRules.missingRequirement(night, calendar: calendar))
+        // Not for requests made only for others.
+        night.existingRequests = [.init(kind: "overtime", start: start, end: end, approved: true)]
+        night.includesSelf = false
+        XCTAssertNil(RequestFormRules.missingRequirement(night, calendar: calendar))
+        // A Làm ca đêm request already sent blocks overtime the same night.
+        var overtime = draft(.overtime, start: try date("2026-11-11T05:00:00+07:00"), end: try date("2026-11-11T06:00:00+07:00"))
+        overtime.existingRequests = [.init(kind: RequestFormRules.storedKind(.night), start: start, end: end, approved: true)]
+        XCTAssertEqual(
+            RequestFormRules.missingRequirement(overtime, calendar: calendar),
+            "Trùng giờ với đơn làm thêm 19:30 10/11 – 07:30 11/11 (đã duyệt)."
+        )
+    }
+
+    func testNightKindShownFromTheStoredOvertime() {
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "overtime", sundayWork: nil, nightWork: true), "night")
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "overtime", sundayWork: false, nightWork: true), "night")
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "overtime", sundayWork: true, nightWork: nil), "sunday")
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "overtime", sundayWork: nil, nightWork: nil), "overtime")
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "overtime", sundayWork: false, nightWork: false), "overtime")
+        // The flags only mean something on an overtime request.
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "leave", sundayWork: nil, nightWork: true), "leave")
+        XCTAssertEqual(RequestFormKind.shownRawValue(storedKind: "late", sundayWork: true, nightWork: true), "late")
+        XCTAssertEqual(RequestFormKind(rawValue: "night"), .night)
+    }
+
+    /// The request as the app decodes it (`EmployeeRequest`: `kind`,
+    /// optional `sundayWork` and `nightWork`).
+    private struct DecodedRequest: Decodable {
+        let kind: String
+        let sundayWork: Bool?
+        let nightWork: Bool?
+        var shown: String { RequestFormKind.shownRawValue(storedKind: kind, sundayWork: sundayWork, nightWork: nightWork) }
+    }
+
+    func testNightWorkDecodesFromNewAndOldPayloads() throws {
+        func decode(_ json: String) throws -> DecodedRequest {
+            try JSONDecoder().decode(DecodedRequest.self, from: Data(json.utf8))
+        }
+        // Current server.
+        XCTAssertEqual(try decode(#"{"kind":"overtime","sundayWork":false,"nightWork":true}"#).shown, "night")
+        XCTAssertEqual(try decode(#"{"kind":"overtime","sundayWork":true,"nightWork":false}"#).shown, "sunday")
+        // Older servers and caches: no nightWork (nor sundayWork).
+        let old = try decode(#"{"kind":"overtime","sundayWork":false}"#)
+        XCTAssertNil(old.nightWork)
+        XCTAssertEqual(old.shown, "overtime")
+        XCTAssertEqual(try decode(#"{"kind":"overtime"}"#).shown, "overtime")
+        XCTAssertEqual(try decode(#"{"kind":"overtime","nightWork":null}"#).shown, "overtime")
     }
 
     func testBusinessFieldsOnlyForBusiness() {

@@ -465,13 +465,13 @@ enum EmployeeRequestStatus: String, Codable, CaseIterable {
 }
 
 enum EmployeeRequestKind: String, Codable, CaseIterable, Identifiable {
-    // "sunday" (Làm chủ nhật) only ever comes from EmployeeRequest.kind below:
-    // the API stores it as "overtime" with sundayWork, so released apps can
-    // still decode the request list.
-    case leave, late, early, overtime, business, attendance, gate, sunday
+    // "sunday" (Làm chủ nhật) and "night" (Làm ca đêm) only ever come from
+    // EmployeeRequest.kind below: the API stores them as "overtime" with
+    // sundayWork / nightWork, so released apps can still decode the list.
+    case leave, late, early, overtime, business, attendance, gate, sunday, night
     var id: String { rawValue }
     var title: String {
-        switch self { case .leave: return "Xin nghỉ"; case .late: return "Đi trễ"; case .early: return "Về sớm"; case .overtime: return "Làm thêm giờ"; case .business: return "Công tác"; case .attendance: return "Xác nhận giờ công"; case .gate: return "Ra cổng"; case .sunday: return "Làm chủ nhật" }
+        switch self { case .leave: return "Xin nghỉ"; case .late: return "Đi trễ"; case .early: return "Về sớm"; case .overtime: return "Làm thêm giờ"; case .business: return "Công tác"; case .attendance: return "Xác nhận giờ công"; case .gate: return "Ra cổng"; case .sunday: return "Làm chủ nhật"; case .night: return "Làm ca đêm" }
     }
     var icon: String {
         switch self {
@@ -481,6 +481,8 @@ enum EmployeeRequestKind: String, Codable, CaseIterable, Identifiable {
         case .overtime: return "moon.stars.fill"
         case .business: return "airplane"; case .attendance: return "checkmark.circle"; case .gate: return "rectangle.portrait.and.arrow.right"
         case .sunday: return "calendar"
+        // Moon with "zz" (Android's NightsStay); Làm thêm giờ has moon.stars.
+        case .night: return "moon.zzz.fill"
         }
     }
     var color: Color {
@@ -491,6 +493,7 @@ enum EmployeeRequestKind: String, Codable, CaseIterable, Identifiable {
         case .overtime: return Color(red: 124.0 / 255.0, green: 58.0 / 255.0, blue: 237.0 / 255.0)
         case .business: return Color(red: 0.0, green: 0.5, blue: 0.5); case .attendance: return .green; case .gate: return .purple
         case .sunday: return Color(red: 249.0 / 255.0, green: 115.0 / 255.0, blue: 22.0 / 255.0)
+        case .night: return Color(red: 79.0 / 255.0, green: 70.0 / 255.0, blue: 229.0 / 255.0)
         }
     }
 }
@@ -508,6 +511,7 @@ extension EmployeeRequestKind {
         case .attendance: return .attendance
         case .gate: return .gate
         case .sunday: return .sunday
+        case .night: return .night
         }
     }
 }
@@ -522,8 +526,14 @@ struct EmployeeRequest: Codable, Identifiable, Equatable {
     private let storedKind: EmployeeRequestKind
     /// Set on "Làm chủ nhật" requests, which the API stores as "overtime".
     let sundayWork: Bool?
+    /// Set on "Làm ca đêm" requests, also stored as "overtime". Nil from
+    /// older servers and in caches written before it existed.
+    let nightWork: Bool?
     /// The kind shown in the app.
-    var kind: EmployeeRequestKind { sundayWork == true && storedKind == .overtime ? .sunday : storedKind }
+    var kind: EmployeeRequestKind {
+        let shown = RequestFormKind.shownRawValue(storedKind: storedKind.rawValue, sundayWork: sundayWork, nightWork: nightWork)
+        return EmployeeRequestKind(rawValue: shown) ?? storedKind
+    }
     let from: Date
     let to: Date
     let reason: String
@@ -562,7 +572,7 @@ struct EmployeeRequest: Codable, Identifiable, Equatable {
         case id, reason, status, createdAt, dueAt, decisionNote, autoApproved, employee
         case groupId, groupMembers, createdBy
         case storedKind = "kind"
-        case sundayWork, breakMinutes
+        case sundayWork, nightWork, breakMinutes
         case businessDestination, businessTransport, businessDistanceKm, businessExpense, businessLunchMeal, businessDinnerMeal
         case from = "startsAt"
         case to = "endsAt"
@@ -690,7 +700,8 @@ final class EmployeeRequestStore: ObservableObject {
         return requests.compactMap { request in
             guard request.status == .pending || request.status == .approved else { return nil }
             if let owner, let requestOwner = request.employee?.employeeCode, requestOwner != owner { return nil }
-            let stored = request.kind == .sunday ? EmployeeRequestKind.overtime.rawValue : request.kind.rawValue
+            // Làm chủ nhật and Làm ca đêm compare as the overtime they are stored as.
+            let stored = RequestFormRules.storedKind(request.kind.form)
             return RequestFormRules.ExistingRequest(kind: stored, start: request.from, end: request.to, approved: request.status == .approved)
         }
     }
@@ -1893,8 +1904,11 @@ private final class LegacyRequestDateField: UIControl {
         didSet { timeControl.minuteInterval = minuteInterval }
     }
     var date = Date() {
-        didSet { render() }
+        didSet { previousDate = oldValue; render() }
     }
+    /// The date before the last change (Làm ca đêm keeps its length when
+    /// the start moves).
+    private(set) var previousDate = Date()
     /// What VoiceOver calls the field ("Bắt đầu"); its time is "Bắt đầu, giờ".
     var fieldName = "" {
         didSet { render() }
@@ -2604,7 +2618,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
 
     private func requestKindGrid() -> UIView {
         let columns = UIStackView(); columns.axis = .vertical; columns.spacing = 10
-        let choices = [EmployeeRequestKind.leave, .business, .late, .early, .overtime, .sunday, .gate, .attendance]
+        let choices = [EmployeeRequestKind.leave, .business, .late, .early, .overtime, .sunday, .night, .gate, .attendance]
         for index in stride(from: 0, to: choices.count, by: 2) {
             let row = UIStackView(); row.axis = .horizontal; row.spacing = 10; row.distribution = .fillEqually
             row.addArrangedSubview(requestKindButton(choices[index]))
@@ -2877,6 +2891,14 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
 
     private func fromTimeDidChange() {
         scheduleEdited = true
+        if kind == .night {
+            // As on iOS 18+ and Android: the end moves with the start.
+            toPicker.date = RequestFormRules.nightEndAfterStartChange(
+                previousStart: fromPicker.previousDate, previousEnd: toPicker.date, start: fromPicker.date
+            )
+            renderValidation()
+            return
+        }
         guard kind == .overtime else { renderValidation(); return }
         // The end is always start + duration, so it gives the previous start.
         let adjusted = RequestFormRules.overtimeAfterStartChange(
@@ -2960,6 +2982,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         case .business: return "Thời gian công tác"
         case .gate: return "Thời gian ra cổng"
         case .sunday: return "Thời gian làm chủ nhật"
+        case .night: return "Thời gian làm ca đêm"
         case .attendance: return "Thời gian chấm công"
         default: return "Thời gian"
         }
@@ -3510,9 +3533,10 @@ struct RequestComposer: View {
     private var usesDurationInput: Bool { [.late, .early, .overtime].contains(kind) }
     /// Pairs that belong together: whole-day absence (Xin nghỉ, Công tác),
     /// shift deviations (Đi trễ, Về sớm), extra work (Làm thêm giờ, Làm chủ
-    /// nhật), then Ra cổng and Xác nhận giờ công. Same order on Android and web.
+    /// nhật, Làm ca đêm), then Ra cổng and Xác nhận giờ công. Same order on
+    /// Android and web.
     private var compactRequestKinds: [EmployeeRequestKind] {
-        [.leave, .business, .late, .early, .overtime, .sunday, .gate, .attendance]
+        [.leave, .business, .late, .early, .overtime, .sunday, .night, .gate, .attendance]
     }
     /// "30 phút", "2 giờ", "1 giờ 30 phút": shown, and sent at the head of
     /// the reason, where `RequestReasonPrefill` reads it back.
@@ -3795,6 +3819,34 @@ struct RequestComposer: View {
         }
     }
 
+    /// Làm ca đêm: a new start keeps the length, so the end moves with it
+    /// and stays on the next morning (as on Android).
+    private var nightStartBinding: Binding<Date> {
+        Binding(
+            get: { from },
+            set: { selected in
+                markScheduleEdited(from: from, to: selected)
+                let end = RequestFormRules.nightEndAfterStartChange(previousStart: from, previousEnd: to, start: selected)
+                from = selected
+                to = end
+            }
+        )
+    }
+
+    private func nightTimeRange() -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            composerLabel("Thời gian làm ca đêm", icon: "calendar.badge.clock")
+            VStack(spacing: 10) {
+                dateRow("Bắt đầu", selection: nightStartBinding)
+                dateRow("Kết thúc", selection: editedByEmployee($to), range: from...)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(AppTheme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+
     private func overtimeTimeRange() -> some View {
         VStack(alignment: .leading, spacing: 12) {
             composerLabel("Thời gian làm thêm", icon: "calendar.badge.clock")
@@ -3969,6 +4021,9 @@ struct RequestComposer: View {
                             composerLabel("Nghỉ giữa ca", icon: "cup.and.saucer")
                             breakTile
                         }
+                    }
+                    if kind == .night {
+                        nightTimeRange()
                     }
                     if kind == .leave {
                         requestTimeRange(title: "Thời gian xin nghỉ", icon: "calendar.badge.clock")
@@ -4214,7 +4269,8 @@ struct RequestComposer: View {
                 .padding(.bottom, 8)
             }
             .onValueChange(of: from) { oldValue, newValue in
-                guard kind != .overtime else { return }
+                // Làm thêm giờ and Làm ca đêm move their end themselves.
+                guard kind != .overtime, kind != .night else { return }
                 if to < newValue {
                     to = newValue.addingTimeInterval(max(to.timeIntervalSince(oldValue), 60 * 60))
                 }
@@ -4447,7 +4503,8 @@ struct RequestComposer: View {
 /// screenshot and writes `next-N`, the app scrolls one page; `done` at the
 /// end. Nothing is ever sent: the submit callback refuses.
 /// `sunday-break` opens Làm chủ nhật and shoots its Nghỉ giữa ca field
-/// closed, then with its wheels open.
+/// closed, then with its wheels open; `night-start` does the same with Làm
+/// ca đêm's Bắt đầu time.
 @MainActor
 enum RequestFormPreview {
     /// The type the form opens with (as if tapped), nil outside the preview.
@@ -4467,7 +4524,9 @@ enum RequestFormPreview {
         let host = UIHostingController(rootView: composer.sessionEnvironment(session))
         presenter.present(host, animated: false)
         if extra == "break" {
-            runBreakShots(in: host)
+            runFieldShots(in: host, labelled: "Nghỉ giữa ca")
+        } else if extra == "start" {
+            runFieldShots(in: host, labelled: "Bắt đầu, giờ")
         } else {
             runShots(in: host)
         }
@@ -4561,15 +4620,16 @@ enum RequestFormPreview {
         return nil
     }
 
-    /// Nghỉ giữa ca scrolled into view, closed, then its wheels open (as a
-    /// tap opens them); closed again at the end. Nothing is sent.
-    private static func runBreakShots(in host: UIViewController) {
+    /// A field (Nghỉ giữa ca, Bắt đầu's time) scrolled into view, closed,
+    /// then its wheels open (as a tap opens them); closed again at the end.
+    /// Nothing is sent.
+    private static func runFieldShots(in host: UIViewController, labelled label: String) {
         guard let markers else { return }
         try? FileManager.default.removeItem(at: markers)
         try? FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let field = control(labelled: "Nghỉ giữa ca", in: host.view) else {
+            guard let field = control(labelled: label, in: host.view) else {
                 mark("done")
                 return
             }
