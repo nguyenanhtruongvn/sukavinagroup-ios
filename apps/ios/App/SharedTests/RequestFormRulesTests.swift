@@ -245,9 +245,10 @@ final class RequestFormRulesTests: XCTestCase {
 
         XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .sunday, minutes: 60), 60)
         XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .sunday, minutes: 0), 0)
-        for kind in [RequestFormKind.leave, .late, .early, .overtime, .business, .attendance, .gate, .night] {
+        for kind in [RequestFormKind.leave, .late, .early, .overtime, .business, .attendance, .gate] {
             XCTAssertNil(RequestFormRules.sentBreakMinutes(kind: kind, minutes: 60))
             XCTAssertNil(RequestFormRules.breakDetailValue(kind: kind, minutes: 60))
+            XCTAssertFalse(RequestFormRules.hasBreak(kind))
         }
 
         // Shown as "Nghỉ giữa ca: 1 giờ" in the request's details.
@@ -266,6 +267,35 @@ final class RequestFormRulesTests: XCTestCase {
     }
 
     // MARK: Làm ca đêm
+
+    func testNightBreakDefaultsToNoBreakAndIsSent() throws {
+        // Làm ca đêm has Nghỉ giữa ca too (2026-12-05), from "Không nghỉ".
+        XCTAssertTrue(RequestFormRules.hasBreak(.night))
+        XCTAssertTrue(RequestFormRules.hasBreak(.sunday))
+        XCTAssertEqual(RequestFormRules.defaultBreakMinutes(for: .night), 0)
+        XCTAssertEqual(RequestFormRules.defaultBreakMinutes(for: .sunday), 60)
+        XCTAssertEqual(RequestFormRules.breakTitle(minutes: RequestFormRules.defaultBreakMinutes(for: .night)), "Không nghỉ")
+        // A resubmitted night without one (older apps) starts from Không nghỉ.
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: nil, kind: .night), 0)
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: 45, kind: .night), 45)
+        XCTAssertEqual(RequestFormRules.breakMinutes(fromTemplate: nil, kind: .sunday), 60)
+        XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .night, minutes: 0), 0)
+        XCTAssertEqual(RequestFormRules.sentBreakMinutes(kind: .night, minutes: 60), 60)
+        XCTAssertEqual(RequestFormRules.breakDetailValue(kind: .night, minutes: 60), "1 giờ")
+        XCTAssertNil(RequestFormRules.breakDetailValue(kind: .night, minutes: nil))
+
+        // 19:30 → 07:30 (12 giờ): the break must be shorter.
+        let start = try date("2026-11-10T19:30:00+07:00")
+        let end = try date("2026-11-11T07:30:00+07:00")
+        var night = draft(.night, start: start, end: end)
+        night.breakMinutes = 0
+        XCTAssertNil(RequestFormRules.missingRequirement(night, calendar: calendar))
+        night.breakMinutes = 60
+        XCTAssertNil(RequestFormRules.missingRequirement(night, calendar: calendar))
+        night.breakMinutes = 720
+        XCTAssertEqual(RequestFormRules.missingRequirement(night, calendar: calendar), "Nghỉ giữa ca phải ngắn hơn thời gian làm ca đêm.")
+        XCTAssertEqual(RequestFormRules.missingRequirement(night, calendar: calendar), RequestFormRules.nightBreakTooLongMessage)
+    }
 
     func testNightDefaultsAreTonightToTomorrowMorning() throws {
         // Any time of the day: 19:30 today to 07:30 tomorrow, Vietnam time.
