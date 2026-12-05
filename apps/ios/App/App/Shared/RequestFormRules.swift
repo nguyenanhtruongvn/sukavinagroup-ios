@@ -298,16 +298,31 @@ enum RequestFormRules {
         value.rounded() == value ? String(Int(value)) : String(value)
     }
 
-    // MARK: Nghỉ giữa ca (Làm chủ nhật)
+    // MARK: Nghỉ giữa ca (Làm chủ nhật, Làm ca đêm)
 
-    /// The mid-shift break of a Làm chủ nhật request: 0 ("Không nghỉ") to
-    /// 23 giờ 55 phút in Thời lượng's 5-minute steps, on the same wheels
-    /// (`DurationClock`). The server takes it off the day's overtime and
+    /// The mid-shift break of a Làm chủ nhật or (since 2026-12-05) Làm ca
+    /// đêm request: 0 ("Không nghỉ") to 23 giờ 55 phút in Thời lượng's
+    /// 5-minute steps, on the same wheels (`DurationClock`). The server
+    /// takes it off the hours the request's công and overtime come from, and
     /// accepts it only below the request's length.
     static let breakRange = 0...durationRange.upperBound
     static let breakStep = durationStep
+    /// Làm chủ nhật starts from 1 giờ.
     static let defaultBreakMinutes = 60
+    /// Làm ca đêm starts from "Không nghỉ".
+    static let defaultNightBreakMinutes = 0
     static let breakTooLongMessage = "Nghỉ giữa ca phải ngắn hơn thời gian làm chủ nhật."
+    static let nightBreakTooLongMessage = "Nghỉ giữa ca phải ngắn hơn thời gian làm ca đêm."
+
+    /// True for the kinds with a Nghỉ giữa ca field.
+    static func hasBreak(_ kind: RequestFormKind) -> Bool {
+        kind == .sunday || kind == .night
+    }
+
+    /// The break a newly chosen kind starts from.
+    static func defaultBreakMinutes(for kind: RequestFormKind) -> Int {
+        kind == .night ? defaultNightBreakMinutes : defaultBreakMinutes
+    }
 
     /// "Không nghỉ", "30 phút", "1 giờ", "1 giờ 30 phút".
     static func breakTitle(minutes: Int) -> String {
@@ -315,9 +330,10 @@ enum RequestFormRules {
     }
 
     /// The break a resubmitted request starts from: the request's own, or
-    /// 1 giờ when it has none (older requests, older servers).
-    static func breakMinutes(fromTemplate minutes: Int?) -> Int {
-        guard let minutes, breakRange.contains(minutes) else { return defaultBreakMinutes }
+    /// the kind's default when it has none (older requests, older servers):
+    /// 1 giờ for Làm chủ nhật, "Không nghỉ" for Làm ca đêm.
+    static func breakMinutes(fromTemplate minutes: Int?, kind: RequestFormKind = .sunday) -> Int {
+        guard let minutes, breakRange.contains(minutes) else { return defaultBreakMinutes(for: kind) }
         return minutes
     }
 
@@ -327,16 +343,17 @@ enum RequestFormRules {
         minutes >= 0 && TimeInterval(minutes) * 60 < end.timeIntervalSince(start)
     }
 
-    /// `breakMinutes` as sent: only a Làm chủ nhật request carries it.
+    /// `breakMinutes` as sent: only a Làm chủ nhật or Làm ca đêm request
+    /// carries it.
     static func sentBreakMinutes(kind: RequestFormKind, minutes: Int?) -> Int? {
-        kind == .sunday ? minutes : nil
+        hasBreak(kind) ? minutes : nil
     }
 
-    /// The value of "Nghỉ giữa ca: 1 giờ" in a Làm chủ nhật request's
-    /// details, nil when the request has no break recorded (older requests,
-    /// older apps) or is another kind.
+    /// The value of "Nghỉ giữa ca: 1 giờ" in a Làm chủ nhật or Làm ca đêm
+    /// request's details, nil when the request has no break recorded (older
+    /// requests, older apps) or is another kind.
     static func breakDetailValue(kind: RequestFormKind, minutes: Int?) -> String? {
-        guard kind == .sunday, let minutes else { return nil }
+        guard hasBreak(kind), let minutes else { return nil }
         return breakTitle(minutes: minutes)
     }
 
@@ -447,9 +464,9 @@ enum RequestFormRules {
         if draft.kind == .night && draft.end.timeIntervalSince(draft.start) > TimeInterval(nightMaxMinutes * 60) {
             return nightTooLongMessage
         }
-        if draft.kind == .sunday, let minutes = draft.breakMinutes,
+        if hasBreak(draft.kind), let minutes = draft.breakMinutes,
            !breakFits(minutes, start: draft.start, end: draft.end) {
-            return breakTooLongMessage
+            return draft.kind == .night ? nightBreakTooLongMessage : breakTooLongMessage
         }
         if draft.kind.usesDuration && validDuration(draft.durationMinutesText) == nil {
             return "Thời lượng phải từ 5 phút đến 23 giờ 55 phút, theo bước 5 phút."

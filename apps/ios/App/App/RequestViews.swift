@@ -596,8 +596,8 @@ struct RequestBody: Encodable {
     /// Used only by the batch endpoint. The ordinary endpoint ignores it so
     /// older server versions remain compatible with a request for yourself.
     let employeeIds: [String]?
-    /// Nghỉ giữa ca, Làm chủ nhật only; nil (left out of the JSON) for every
-    /// other kind.
+    /// Nghỉ giữa ca, Làm chủ nhật and Làm ca đêm only; nil (left out of the
+    /// JSON) for every other kind.
     let breakMinutes: Int?
 
     /// The body `EmployeeRequestStore.submit` sends (also written by the
@@ -995,7 +995,7 @@ final class EmployeeRequestStore: ObservableObject {
             loadTask = nil
             loadTaskID = nil
             // The single and the batch (employeeIds) endpoint get the same
-            // body; breakMinutes only for Làm chủ nhật.
+            // body; breakMinutes only for Làm chủ nhật and Làm ca đêm.
             let body = RequestBody.make(
                 kind: kind, from: from, to: to, reason: reason,
                 destination: destination, transport: transport, distanceKm: distanceKm,
@@ -1669,7 +1669,7 @@ private struct MealToggleButtonStyle: ButtonStyle {
 struct PlatformRequestComposer: View {
     /// Kind, start, end, reason, the Công tác fields (destination,
     /// transport, km, expense, lunch, dinner), the people (nil: the user)
-    /// and Nghỉ giữa ca (Làm chủ nhật only, else nil).
+    /// and Nghỉ giữa ca (Làm chủ nhật and Làm ca đêm, else nil).
     typealias Submit = (EmployeeRequestKind, Date, Date, String, String?, String?, Double?, Double?, Bool?, Bool?, [String]?, Int?) async -> String?
 
     let template: EmployeeRequest?
@@ -2473,8 +2473,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     private var durationMinutes = RequestFormRules.defaultDurationMinutes
     private let durationControl = DatePopoverControl()
     private let durationValueLabel = UILabel()
-    /// Nghỉ giữa ca (Làm chủ nhật only), on Thời lượng's wheels from 00:00
-    /// ("Không nghỉ"); 1 giờ, or the template's own.
+    /// Nghỉ giữa ca (Làm chủ nhật, Làm ca đêm), on Thời lượng's wheels from
+    /// 00:00 ("Không nghỉ"); the kind's default (1 giờ / Không nghỉ), or the
+    /// template's own.
     private var breakMinutes = RequestFormRules.defaultBreakMinutes
     private let breakControl = DatePopoverControl()
     private let breakValueLabel = UILabel()
@@ -2555,7 +2556,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             )
             reasonView.text = prefill.reason
             if let minutes = prefill.durationMinutes { durationMinutes = minutes }
-            breakMinutes = RequestFormRules.breakMinutes(fromTemplate: template.breakMinutes)
+            breakMinutes = RequestFormRules.breakMinutes(fromTemplate: template.breakMinutes, kind: template.kind.form)
             destinationField.text = template.businessDestination
             distanceField.text = template.businessDistanceKm.map(Self.numberText)
             expenseField.text = template.businessExpense.map(Self.numberText)
@@ -2937,7 +2938,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         } else {
             stack.addArrangedSubview(timeRangeSection(dateTitle))
         }
-        if kind == .sunday {
+        if RequestFormRules.hasBreak(kind.form) {
             // Under Bắt đầu / Kết thúc, as on iOS 18+.
             stack.addArrangedSubview(section("Nghỉ giữa ca", icon: "cup.and.saucer", [breakTile()]))
         }
@@ -3239,6 +3240,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     // Defaults, durations, validation and the sent fields are the iOS 18+
     // composer's rules (`App/Shared/RequestFormRules`), not a copy of them.
     private func applyScheduleDefaults(for nextKind: EmployeeRequestKind) {
+        breakMinutes = RequestFormRules.defaultBreakMinutes(for: nextKind.form)
         guard let defaults = RequestFormRules.defaults(
             for: nextKind.form, now: Date(), currentStart: fromPicker.date,
             workStart: workStartTime, workEnd: workEndTime, calendar: VietnamTime.calendar
@@ -3482,7 +3484,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
             distanceText: distanceField.text ?? "", lunchMeal: lunchMeal, dinnerMeal: dinnerMeal
         )
         let recipients = recipientsLoaded ? Array(selectedRecipientIDs) : nil
-        // Nghỉ giữa ca only for Làm chủ nhật (nil leaves it out).
+        // Nghỉ giữa ca only for Làm chủ nhật and Làm ca đêm (nil leaves it out).
         let sentBreak = RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
         isSending = true
         renderValidation()
@@ -4104,7 +4106,8 @@ struct RequestComposer: View {
     /// Set once on the first meal change, for the unsaved-input check.
     @State private var mealsEdited = false
     @State private var durationMinutes = 30
-    /// Nghỉ giữa ca (Làm chủ nhật only): 1 giờ, or the template's own.
+    /// Nghỉ giữa ca (Làm chủ nhật, Làm ca đêm): the kind's default (1 giờ /
+    /// Không nghỉ), or the template's own.
     @State private var breakMinutes = RequestFormRules.defaultBreakMinutes
     @FocusState private var reasonFocused: Bool
     @State private var leaveScheduleWasInitialized = false
@@ -4165,7 +4168,7 @@ struct RequestComposer: View {
         if let minutes = prefill.durationMinutes {
             _durationMinutes = State(initialValue: minutes)
         }
-        _breakMinutes = State(initialValue: RequestFormRules.breakMinutes(fromTemplate: template.breakMinutes))
+        _breakMinutes = State(initialValue: RequestFormRules.breakMinutes(fromTemplate: template.breakMinutes, kind: template.kind.form))
         // Keep the template's own times on the first render.
         _leaveScheduleWasInitialized = State(initialValue: true)
         _keepTemplateAttendanceTimes = State(initialValue: template.kind == .attendance)
@@ -4212,6 +4215,7 @@ struct RequestComposer: View {
     /// The employee's usual shift on today's Sunday, or the next one.
     /// The defaults for a newly chosen kind (shared with the iOS 17 form).
     private func applyKindDefaults(_ newKind: EmployeeRequestKind, now: Date) {
+        breakMinutes = RequestFormRules.defaultBreakMinutes(for: newKind.form)
         guard let defaults = RequestFormRules.defaults(
             for: newKind.form, now: now, currentStart: from,
             workStart: workStartTime, workEnd: workEndTime, calendar: VietnamTime.calendar
@@ -4654,6 +4658,11 @@ struct RequestComposer: View {
                     }
                     if kind == .night {
                         nightTimeRange()
+                        // As Làm chủ nhật's, from "Không nghỉ".
+                        VStack(alignment: .leading, spacing: 12) {
+                            composerLabel("Nghỉ giữa ca", icon: "cup.and.saucer")
+                            breakTile
+                        }
                     }
                     if kind == .leave {
                         requestTimeRange(title: "Thời gian xin nghỉ", icon: "calendar.badge.clock")
@@ -4854,7 +4863,7 @@ struct RequestComposer: View {
                                 kind: kind.form, destination: destination, transport: transport,
                                 distanceText: distanceKm, lunchMeal: meals.lunch, dinnerMeal: meals.dinner
                             )
-                            // Nghỉ giữa ca only for Làm chủ nhật (nil leaves it out).
+                            // Nghỉ giữa ca only for Làm chủ nhật and Làm ca đêm (nil leaves it out).
                             let sentBreak = RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
                             let error = await submit(kind, dates.from, dates.to, submissionReason, business.destination, business.transport, business.distanceKm, nil, business.lunchMeal, business.dinnerMeal, employeeIDs, sentBreak)
                             isSubmitting = false

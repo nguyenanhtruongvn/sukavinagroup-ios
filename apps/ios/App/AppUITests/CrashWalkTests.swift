@@ -228,8 +228,9 @@ final class CrashWalkTests: XCTestCase {
                     }
                 }
             }
-            sundayBreak()
+            breakWheels("Làm chủ nhật")
             nightStart()
+            breakWheels("Làm ca đêm")
             if tapIfPresent("Tạo đơn cho") {
                 check("Tạo đơn cho: picker")
                 // Picker by team (many people): search, open a team; nothing chosen or sent.
@@ -243,30 +244,30 @@ final class CrashWalkTests: XCTestCase {
         }
     }
 
-    /// Làm chủ nhật: "Nghỉ giữa ca" opens its wheels (as Thời lượng) and
-    /// closes again; nothing is chosen or sent.
-    private func sundayBreak() {
-        guard chooseKind("Làm chủ nhật") else { return }
+    /// Làm chủ nhật and (since 2026-12-05) Làm ca đêm: "Nghỉ giữa ca" opens
+    /// its wheels (as Thời lượng) and closes again; nothing is chosen or sent.
+    private func breakWheels(_ kind: String) {
+        guard chooseKind(kind) else { return }
         let field = app.buttons["Nghỉ giữa ca"].firstMatch
         guard field.waitForExistence(timeout: 3) else {
-            print("WALK: no Nghỉ giữa ca field")
+            print("WALK: no Nghỉ giữa ca field on \(kind)")
             return
         }
         let scrolled = !onScreen(field)
         if scrolled {
             app.swipeUp(); pause(1.5)
         }
-        guard onScreen(field) else { print("WALK: Nghỉ giữa ca not on screen"); return }
+        guard onScreen(field) else { print("WALK: Nghỉ giữa ca not on screen on \(kind)"); return }
         let point = CGPoint(x: field.frame.midX, y: field.frame.midY)
-        check("Làm chủ nhật: Nghỉ giữa ca")
+        check("\(kind): Nghỉ giữa ca")
         guard tapSafely(field) else { return }
         pause(1.5)
-        check("Nghỉ giữa ca: wheels open")
+        check("\(kind): Nghỉ giữa ca wheels open")
         // Close the popover with a tap on the field again: the popover sits
         // beside it, and a tap outside a popover only closes it.
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
         pause(1.5)
-        check("Nghỉ giữa ca: wheels closed")
+        check("\(kind): Nghỉ giữa ca wheels closed")
         // Back to the top for "Tạo đơn cho" (only if scrolled: a swipe down
         // at the top would pull the sheet).
         if scrolled { app.swipeDown(); pause(1) }
