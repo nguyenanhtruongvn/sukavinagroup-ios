@@ -478,10 +478,13 @@ enum EmployeeRequestKind: String, Codable, CaseIterable, Identifiable {
         case .leave: return "calendar.badge.minus"
         case .late: return "clock.badge.exclamationmark"
         case .early: return "figure.walk.departure"
-        case .overtime: return "moon.stars.fill"
+        // Hourglass with a plus ("more time", SF Symbols 2 / iOS 14+), as
+        // Android's MoreTime clock-plus and the web's ClockPlus (2026-12-05):
+        // no longer a moon, so it cannot be mistaken for Làm ca đêm.
+        case .overtime: return "hourglass.badge.plus"
         case .business: return "airplane"; case .attendance: return "checkmark.circle"; case .gate: return "rectangle.portrait.and.arrow.right"
         case .sunday: return "calendar"
-        // Moon with "zz" (Android's NightsStay); Làm thêm giờ has moon.stars.
+        // Moon with "zz" (Android's NightsStay).
         case .night: return "moon.zzz.fill"
         }
     }
