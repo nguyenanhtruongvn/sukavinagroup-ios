@@ -1,0 +1,126 @@
+name: Retry jobs GitHub found no Mac for
+
+# GitHub's macOS runners sometimes run out ("Due to capacity constraints,
+# jobs targeting macOS arm64 runners may experience longer queue times"):
+# a job then waits about 15 minutes and fails with "The job was not acquired
+# by Runner of type hosted even after multiple attempts" without running a
+# single step (2026-12-14, "Test ios 16, 17, 18, 26, 27" runs #60 and #61).
+# That says nothing about the app.
+#
+# When one of the iOS test workflows below finishes without success, this
+# job (on Ubuntu, which does not run short) looks at its jobs. If any of them
+# got no runner, it waits a little and re-runs the failed jobs of that run
+# ("Re-run failed jobs": the jobs that passed keep their result), then
+# watches the new attempt, up to 3 re-runs. A run whose failures are all real
+# test failures is left alone. Manual: Actions → this workflow → Run
+# workflow with the run's ID (the number in its URL).
+
+on:
+  workflow_run:
+    workflows:
+      - "Test ios 16, 17, 18, 26, 27"
+      - "Test họp trực tuyến iOS 16, 17, 18, 26, 27"
+      - "Ảnh đơn từ và đặt phòng iOS 16, 17, 27"
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run ID (the number after /runs/ in its URL)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Only report, do not re-run'
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-no-runner-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Re-run jobs that got no runner
+    # A re-run started here finishes as github-actions[bot]: this same job
+    # is still watching it, so a second copy is not needed.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (github.event.workflow_run.conclusion != 'success' &&
+           github.event.workflow_run.conclusion != 'skipped' &&
+           github.event.workflow_run.triggering_actor.login != 'github-actions[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+      MAX_RETRIES: '3'
+    steps:
+      - name: Re-run the jobs GitHub found no runner for
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+
+          for round in $(seq 0 "$MAX_RETRIES"); do
+            # Wait for the run (or the re-run started below) to finish.
+            while [ "$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .status)" != "completed" ]; do
+              sleep 60
+            done
+            RUN_JSON="$(gh api "repos/$REPO/actions/runs/$RUN_ID")"
+            NAME="$(echo "$RUN_JSON" | jq -r .name)"
+            NUMBER="$(echo "$RUN_JSON" | jq -r .run_number)"
+            ATTEMPT="$(echo "$RUN_JSON" | jq -r .run_attempt)"
+            CONCLUSION="$(echo "$RUN_JSON" | jq -r .conclusion)"
+            echo "$NAME #$NUMBER, attempt $ATTEMPT: $CONCLUSION"
+            if [ "$CONCLUSION" = "success" ]; then
+              summary "$NAME #$NUMBER passed on attempt $ATTEMPT."
+              exit 0
+            fi
+
+            # The failed or cancelled jobs of the latest attempt that never
+            # got a runner (GitHub's annotation says so).
+            NO_RUNNER=""
+            REAL=""
+            for JOB in $(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
+                --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .id'); do
+              JOB_NAME="$(gh api "repos/$REPO/actions/jobs/$JOB" --jq .name)"
+              # Read first: "| grep -q" would stop gh early, and pipefail would
+              # then call a match a miss.
+              MESSAGES="$(gh api "repos/$REPO/check-runs/$JOB/annotations" --jq '.[].message' || true)"
+              if [[ "$MESSAGES" == *"not acquired by Runner"* ]]; then
+                NO_RUNNER="$NO_RUNNER, $JOB_NAME"
+              else
+                REAL="$REAL, $JOB_NAME"
+              fi
+            done
+            NO_RUNNER="${NO_RUNNER#, }"
+            REAL="${REAL#, }"
+            if [ -n "$REAL" ]; then echo "Failed with a runner (not re-run for that reason): $REAL"; fi
+
+            if [ -z "$NO_RUNNER" ]; then
+              summary "$NAME #$NUMBER, attempt $ATTEMPT: every job got a runner${REAL:+; failed: $REAL}. Nothing to re-run."
+              # Not this job's failure: the run itself shows the real result.
+              exit 0
+            fi
+            summary "$NAME #$NUMBER, attempt $ATTEMPT: GitHub found no runner for: $NO_RUNNER."
+            if [ "$round" -ge "$MAX_RETRIES" ]; then
+              summary "Still no runner after $MAX_RETRIES re-runs. Try again later (Actions → the run → Re-run failed jobs)."
+              echo "::error::GitHub found no runner for $NO_RUNNER after $MAX_RETRIES re-runs."
+              exit 1
+            fi
+            if [ "$DRY_RUN" = "true" ]; then
+              summary "Dry run: would re-run the failed jobs now."
+              exit 0
+            fi
+            # Give GitHub's Mac pool a few minutes before asking again.
+            sleep $(( 180 * (round + 1) ))
+            gh run rerun "$RUN_ID" --failed --repo "$REPO"
+            summary "Re-run $((round + 1)) of $MAX_RETRIES started (failed jobs only)."
+            sleep 30
+          done
