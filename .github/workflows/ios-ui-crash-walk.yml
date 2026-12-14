@@ -16,6 +16,12 @@ name: Test ios 16, 17, 18, 26, 27
 #
 # This repository is public: screenshots and result bundles (they show the
 # test account's data) are not uploaded; the log names each step only.
+#
+# GitHub sometimes has no free Mac for a while ("The job was not acquired by
+# Runner of type hosted even after multiple attempts", 2026-12-14 runs #60
+# and #61). Then "Retry jobs GitHub found no Mac for" (retry-no-runner.yml)
+# re-runs only those jobs, up to 3 times. Only the ticked versions ask for a
+# Mac (job plan): an unticked one used to take a Mac just to skip its steps.
 
 on:
   workflow_dispatch:
@@ -51,8 +57,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Versions to test
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+      ios16: ${{ steps.plan.outputs.ios16 }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          # Manual runs only: every box is a choice (all ticked by default).
+          chosen = {
+              '27': ${{ inputs.ios27 && 'True' || 'False' }},
+              '26': ${{ inputs.ios26 && 'True' || 'False' }},
+              '18': ${{ inputs.ios18 && 'True' || 'False' }},
+              '17': ${{ inputs.ios17 && 'True' || 'False' }},
+          }
+          # Xcode 27's UI testing cannot read iOS 17/18 simulators: there the
+          # test runner comes from Xcode 16.4 and drives the Xcode 27 app.
+          runners = {'27': ('xcode-27', '27'), '26': ('macos-26', '26'), '18': ('macos-15', '16.4'), '17': ('macos-15', '16.4')}
+          include = [{'ios': v, 'runner': runners[v][0], 'xcode': runners[v][1]} for v in ('27', '26', '18', '17') if chosen[v]]
+          print('matrix=' + json.dumps({'include': include}))
+          print('any=' + ('true' if include else 'false'))
+          print('ios16=' + ('true' if ${{ inputs.ios16 && 'True' || 'False' }} else 'false'))
+          PY
+          cat "$GITHUB_OUTPUT"
+
   app:
     name: Xcode 27 simulator app
+    needs: plan
+    # Nothing ticked: no Mac at all.
+    if: ${{ needs.plan.outputs.any == 'true' || needs.plan.outputs.ios16 == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 40
     steps:
@@ -86,8 +126,8 @@ jobs:
 
   launch-ios16:
     name: iOS 16 launch check
-    needs: app
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.ios16 }}
+    needs: [plan, app]
+    if: ${{ needs.plan.outputs.ios16 == 'true' }}
     # iOS 16 has to download its simulator runtime first. No sign-in, so it
     # can run beside the walk.
     timeout-minutes: 75
@@ -198,39 +238,25 @@ jobs:
           if-no-files-found: ignore
 
   walk:
-    needs: app
+    name: Walk iOS ${{ matrix.ios }}
+    needs: [plan, app]
+    if: ${{ needs.plan.outputs.any == 'true' }}
     runs-on: ${{ matrix.runner }}
     # iOS 17 downloads a 7 GB simulator first.
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      # All versions at once: the server keeps one session per device, so the
-      # test account can be signed in on every simulator together.
-      matrix:
-        include:
-          - ios: '27'
-            runner: xcode-27
-            xcode: '27'
-          - ios: '26'
-            runner: macos-26
-            xcode: '26'
-          - ios: '18'
-            runner: macos-15
-            xcode: '16.4'
-          - ios: '17'
-            runner: macos-15
-            xcode: '16.4'
+      # All ticked versions at once: the server keeps one session per device,
+      # so the test account can be signed in on every simulator together.
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
 
       - uses: actions/download-artifact@v4
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
         with:
           name: App-xcode27-sim
 
       - name: Select Xcode ${{ matrix.xcode }} (test runner)
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -239,7 +265,6 @@ jobs:
           xcodebuild -version
 
       - name: Build the UI tests, then put in the Xcode 27 app
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
         shell: bash
         run: |
           set +e
@@ -259,7 +284,6 @@ jobs:
           echo "App under test built with Xcode: $(/usr/libexec/PlistBuddy -c 'Print :DTXcode' "$PRODUCTS/App.app/Info.plist" 2>/dev/null)"
 
       - name: Check the test account secrets
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
         env:
           CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
           PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD }}
@@ -271,7 +295,6 @@ jobs:
           fi
 
       - name: iOS ${{ matrix.ios }} simulator
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
         id: sim
         shell: bash
         run: |
@@ -313,7 +336,6 @@ jobs:
           echo "Using $RUNTIME on $DEVICE_TYPE ($UDID)"
 
       - name: Walk every screen on iOS ${{ matrix.ios }}
-        if: ${{ github.event_name != 'workflow_dispatch' || (matrix.ios == '27' && inputs.ios27) || (matrix.ios == '26' && inputs.ios26) || (matrix.ios == '18' && inputs.ios18) || (matrix.ios == '17' && inputs.ios17) }}
         env:
           TEST_RUNNER_SUKAVINA_TEST_EMPLOYEE_CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
           TEST_RUNNER_SUKAVINA_TEST_PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD }}
