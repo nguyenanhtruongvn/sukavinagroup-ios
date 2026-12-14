@@ -38,10 +38,6 @@ permissions:
   checks: read
   contents: read
 
-concurrency:
-  group: retry-no-runner-${{ github.event.workflow_run.id || inputs.run_id }}
-  cancel-in-progress: false
-
 jobs:
   retry:
     name: Re-run jobs that got no runner
@@ -52,6 +48,11 @@ jobs:
           (github.event.workflow_run.conclusion != 'success' &&
            github.event.workflow_run.conclusion != 'skipped' &&
            github.event.workflow_run.triggering_actor.login != 'github-actions[bot]') }}
+    # Job-level, so a copy that is skipped above never queues behind the
+    # watching job and shows up as "cancelled" (run #62).
+    concurrency:
+      group: retry-no-runner-${{ github.event.workflow_run.id || inputs.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
