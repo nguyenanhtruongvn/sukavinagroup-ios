@@ -514,14 +514,14 @@ enum RequestFormRules {
         if kind == .overtime && (y, m, d) == (ty, tm, td),
            ((today.hour ?? 0), (today.minute ?? 0)) >= (sameDayOvertimeCutoff.hour, sameDayOvertimeCutoff.minute) {
             let cutoff = String(format: "%02d:%02d", sameDayOvertimeCutoff.hour, sameDayOvertimeCutoff.minute)
-            return "Đơn làm thêm giờ trong ngày phải tạo trước \(cutoff). Đã quá \(cutoff) ngày \(text(ty, tm, td))."
+            return "Đã quá \(cutoff), không thể tạo đơn làm thêm giờ cho hôm nay."
         }
         let lock = d <= 15 ? (y, m, 18) : (m == 12 ? (y + 1, 1, 2) : (y, m + 1, 2))
         guard (ty, tm, td) >= lock else { return nil }
         guard let lockDate = calendar.date(from: DateComponents(year: lock.0, month: lock.1, day: lock.2, hour: 12)),
               let lastDate = calendar.date(byAdding: .day, value: -1, to: lockDate) else { return nil }
         let last = calendar.dateComponents([.year, .month, .day], from: lastDate)
-        return "Đã hết hạn bổ sung đơn cho ngày \(text(y, m, d)) (hạn chót hết ngày \(text(last.year ?? ty, last.month ?? tm, last.day ?? td))). Vui lòng liên hệ quản trị viên."
+        return "Đã hết hạn bổ sung đơn cho ngày \(text(y, m, d)) (hạn chót hết ngày \(text(last.year ?? ty, last.month ?? tm, last.day ?? td)))."
     }
 
     // MARK: Payload
