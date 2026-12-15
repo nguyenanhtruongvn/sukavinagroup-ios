@@ -47,6 +47,7 @@ jobs:
       ${{ github.event_name == 'workflow_dispatch' ||
           (github.event.workflow_run.conclusion != 'success' &&
            github.event.workflow_run.conclusion != 'skipped' &&
+           github.event.workflow_run.conclusion != 'cancelled' &&
            github.event.workflow_run.triggering_actor.login != 'github-actions[bot]') }}
     # Job-level, so a copy that is skipped above never queues behind the
     # watching job and shows up as "cancelled" (run #62).
@@ -81,6 +82,12 @@ jobs:
             echo "$NAME #$NUMBER, attempt $ATTEMPT: $CONCLUSION"
             if [ "$CONCLUSION" = "success" ]; then
               summary "$NAME #$NUMBER passed on attempt $ATTEMPT."
+              exit 0
+            fi
+            # Someone cancelled the run (or this re-run): never start it again.
+            # A run GitHub found no runner for ends as "failure", not "cancelled".
+            if [ "$CONCLUSION" = "cancelled" ]; then
+              summary "$NAME #$NUMBER, attempt $ATTEMPT was cancelled. Not re-run."
               exit 0
             fi
 
