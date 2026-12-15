@@ -602,4 +602,49 @@ final class RequestFormRulesTests: XCTestCase {
         XCTAssertEqual(RequestFormRules.teamSubtitle(team, picked: 0, state: .none), "Quản đốc · 3 người")
         XCTAssertEqual(RequestFormRules.teamSubtitle(team, picked: 1, state: .some), "Quản đốc · 3 người · đã chọn 1")
     }
+
+    // MARK: Deadlines (2026-12-15, as the server's request-deadline.ts)
+
+    func testRequestDeadlineLocksHalfMonths() throws {
+        let tenth = try date("2026-12-10T07:30:00+07:00")
+        let twentieth = try date("2026-12-20T07:30:00+07:00")
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .leave, start: tenth, now: try date("2026-12-17T23:59:00+07:00")))
+        XCTAssertEqual(
+            RequestFormRules.deadlineProblem(kind: .leave, start: tenth, now: try date("2026-12-18T00:00:00+07:00")),
+            "Đã hết hạn bổ sung đơn cho ngày 10/12/2026 (hạn chót hết ngày 17/12/2026). Vui lòng liên hệ quản trị viên."
+        )
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .attendance, start: twentieth, now: try date("2027-01-01T23:59:00+07:00")))
+        XCTAssertEqual(
+            RequestFormRules.deadlineProblem(kind: .attendance, start: twentieth, now: try date("2027-01-02T00:00:00+07:00")),
+            "Đã hết hạn bổ sung đơn cho ngày 20/12/2026 (hạn chót hết ngày 01/01/2027). Vui lòng liên hệ quản trị viên."
+        )
+        // Future dates are never locked.
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .leave, start: try date("2027-01-05T07:30:00+07:00"), now: try date("2026-12-18T09:00:00+07:00")))
+    }
+
+    func testSameDayOvertimeNeedsToBeBeforeTwoPm() throws {
+        let today = try date("2026-12-15T16:30:00+07:00")
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .overtime, start: today, now: try date("2026-12-15T13:59:00+07:00")))
+        XCTAssertEqual(
+            RequestFormRules.deadlineProblem(kind: .overtime, start: today, now: try date("2026-12-15T14:00:00+07:00")),
+            "Đơn làm thêm giờ trong ngày phải tạo trước 14:00. Đã quá 14:00 ngày 15/12/2026."
+        )
+        let afternoon = try date("2026-12-15T15:00:00+07:00")
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .overtime, start: try date("2026-12-14T16:30:00+07:00"), now: afternoon))
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .overtime, start: try date("2026-12-16T16:30:00+07:00"), now: afternoon))
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .sunday, start: today, now: afternoon))
+        XCTAssertNil(RequestFormRules.deadlineProblem(kind: .night, start: today, now: afternoon))
+    }
+
+    func testDeadlineBlocksSendingFirstExceptForTheSuperAdministrator() throws {
+        var late = draft(.overtime, start: try date("2026-12-15T16:30:00+07:00"), end: try date("2026-12-15T19:30:00+07:00"))
+        XCTAssertNil(RequestFormRules.missingRequirement(late, calendar: calendar))
+        late.now = try date("2026-12-15T15:00:00+07:00")
+        XCTAssertEqual(
+            RequestFormRules.missingRequirement(late, calendar: calendar),
+            "Đơn làm thêm giờ trong ngày phải tạo trước 14:00. Đã quá 14:00 ngày 15/12/2026."
+        )
+        late.superAdmin = true
+        XCTAssertNil(RequestFormRules.missingRequirement(late, calendar: calendar))
+    }
 }

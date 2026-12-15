@@ -384,6 +384,11 @@ enum RequestFormRules {
         var includesSelf = true
         /// Nghỉ giữa ca in minutes (Làm chủ nhật only).
         var breakMinutes: Int? = nil
+        /// The current time, for the request deadlines (`deadlineProblem`);
+        /// nil skips them.
+        var now: Date? = nil
+        /// The super administrator is not held by the deadlines.
+        var superAdmin = false
     }
 
     /// A pending or approved request the new one may not overlap.
@@ -444,6 +449,11 @@ enum RequestFormRules {
     /// What still blocks "Gửi đơn", or nil. One order on both iOS versions
     /// (the Android order, plus the iOS 17 duration and overtime checks).
     static func missingRequirement(_ draft: Draft, calendar: Calendar) -> String? {
+        // First: the date itself has to change.
+        if let now = draft.now, !draft.superAdmin,
+           let problem = deadlineProblem(kind: draft.kind, start: draft.start, now: now) {
+            return problem
+        }
         if draft.kind == .business {
             if draft.destination.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
                 return "Nhập nơi công tác để gửi đơn."
@@ -482,6 +492,36 @@ enum RequestFormRules {
         }
         if draft.end < draft.start { return "Thời gian kết thúc phải sau thời gian bắt đầu." }
         return nil
+    }
+
+    // MARK: Deadlines
+
+    /// "Làm thêm giờ" for today must be created before this Vietnam time.
+    static let sameDayOvertimeCutoff = (hour: 14, minute: 0)
+
+    /// "Thời hạn bổ sung đơn từ" and the 14:00 cutoff for same-day "Làm thêm
+    /// giờ" (decided 2026-12-15), as the server refuses them
+    /// (request-deadline.ts): requests dated the 1st–15th are locked from
+    /// 00:00 on the 18th, the 16th–end from 00:00 on the 2nd of the next
+    /// month. Dates are Vietnam dates of the start. Nil when allowed.
+    static func deadlineProblem(kind: RequestFormKind, start: Date, now: Date) -> String? {
+        let calendar = VietnamTime.calendar
+        let day = calendar.dateComponents([.year, .month, .day], from: start)
+        let today = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        guard let y = day.year, let m = day.month, let d = day.day,
+              let ty = today.year, let tm = today.month, let td = today.day else { return nil }
+        let text = { (year: Int, month: Int, dayOfMonth: Int) in String(format: "%02d/%02d/%04d", dayOfMonth, month, year) }
+        if kind == .overtime && (y, m, d) == (ty, tm, td),
+           ((today.hour ?? 0), (today.minute ?? 0)) >= (sameDayOvertimeCutoff.hour, sameDayOvertimeCutoff.minute) {
+            let cutoff = String(format: "%02d:%02d", sameDayOvertimeCutoff.hour, sameDayOvertimeCutoff.minute)
+            return "Đơn làm thêm giờ trong ngày phải tạo trước \(cutoff). Đã quá \(cutoff) ngày \(text(ty, tm, td))."
+        }
+        let lock = d <= 15 ? (y, m, 18) : (m == 12 ? (y + 1, 1, 2) : (y, m + 1, 2))
+        guard (ty, tm, td) >= lock else { return nil }
+        guard let lockDate = calendar.date(from: DateComponents(year: lock.0, month: lock.1, day: lock.2, hour: 12)),
+              let lastDate = calendar.date(byAdding: .day, value: -1, to: lockDate) else { return nil }
+        let last = calendar.dateComponents([.year, .month, .day], from: lastDate)
+        return "Đã hết hạn bổ sung đơn cho ngày \(text(y, m, d)) (hạn chót hết ngày \(text(last.year ?? ty, last.month ?? tm, last.day ?? td))). Vui lòng liên hệ quản trị viên."
     }
 
     // MARK: Payload
