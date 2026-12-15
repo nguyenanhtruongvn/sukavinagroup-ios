@@ -627,7 +627,7 @@ final class RequestFormRulesTests: XCTestCase {
         XCTAssertNil(RequestFormRules.deadlineProblem(kind: .overtime, start: today, now: try date("2026-12-15T13:59:00+07:00")))
         XCTAssertEqual(
             RequestFormRules.deadlineProblem(kind: .overtime, start: today, now: try date("2026-12-15T14:00:00+07:00")),
-            "Đơn làm thêm giờ trong ngày phải tạo trước 14:00. Đã quá 14:00 ngày 15/12/2026."
+            "Đã quá 14:00, không thể tạo đơn làm thêm giờ cho hôm nay."
         )
         let afternoon = try date("2026-12-15T15:00:00+07:00")
         XCTAssertNil(RequestFormRules.deadlineProblem(kind: .overtime, start: try date("2026-12-14T16:30:00+07:00"), now: afternoon))
@@ -642,7 +642,7 @@ final class RequestFormRulesTests: XCTestCase {
         late.now = try date("2026-12-15T15:00:00+07:00")
         XCTAssertEqual(
             RequestFormRules.missingRequirement(late, calendar: calendar),
-            "Đơn làm thêm giờ trong ngày phải tạo trước 14:00. Đã quá 14:00 ngày 15/12/2026."
+            "Đã quá 14:00, không thể tạo đơn làm thêm giờ cho hôm nay."
         )
         late.superAdmin = true
         XCTAssertNil(RequestFormRules.missingRequirement(late, calendar: calendar))

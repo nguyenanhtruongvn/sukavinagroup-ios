@@ -514,7 +514,7 @@ enum RequestFormRules {
         if kind == .overtime && (y, m, d) == (ty, tm, td),
            ((today.hour ?? 0), (today.minute ?? 0)) >= (sameDayOvertimeCutoff.hour, sameDayOvertimeCutoff.minute) {
             let cutoff = String(format: "%02d:%02d", sameDayOvertimeCutoff.hour, sameDayOvertimeCutoff.minute)
-            return "Đơn làm thêm giờ trong ngày phải tạo trước \(cutoff). Đã quá \(cutoff) ngày \(text(ty, tm, td))."
+            return "Đã quá \(cutoff), không thể tạo đơn làm thêm giờ cho hôm nay."
         }
         let lock = d <= 15 ? (y, m, 18) : (m == 12 ? (y + 1, 1, 2) : (y, m + 1, 2))
         guard (ty, tm, td) >= lock else { return nil }
