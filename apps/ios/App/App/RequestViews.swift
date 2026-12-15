@@ -3448,7 +3448,9 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
                 selectedRecipientCount: selectedRecipientIDs.count,
                 existingRequests: store.activeOwnRequests(employeeCode: session.profile?.employeeCode),
                 includesSelf: !recipientsLoaded || store.managedEmployees.contains { $0.isSelf && selectedRecipientIDs.contains($0.id) },
-                breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
+                breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes),
+                now: Date(),
+                superAdmin: session.profile?.accountType == "SUPER_ADMIN"
             ),
             calendar: VietnamTime.calendar
         )
@@ -4338,7 +4340,9 @@ struct RequestComposer: View {
                 selectedRecipientCount: selectedRecipientIDs.count,
                 existingRequests: requestStore.activeOwnRequests(employeeCode: session.profile?.employeeCode),
                 includesSelf: !directory.loaded || directory.employees.contains { $0.isSelf && selectedRecipientIDs.contains($0.id) },
-                breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes)
+                breakMinutes: RequestFormRules.sentBreakMinutes(kind: kind.form, minutes: breakMinutes),
+                now: Date(),
+                superAdmin: session.profile?.accountType == "SUPER_ADMIN"
             ),
             calendar: VietnamTime.calendar
         )
