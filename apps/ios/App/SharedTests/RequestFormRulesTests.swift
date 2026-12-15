@@ -611,12 +611,12 @@ final class RequestFormRulesTests: XCTestCase {
         XCTAssertNil(RequestFormRules.deadlineProblem(kind: .leave, start: tenth, now: try date("2026-12-17T23:59:00+07:00")))
         XCTAssertEqual(
             RequestFormRules.deadlineProblem(kind: .leave, start: tenth, now: try date("2026-12-18T00:00:00+07:00")),
-            "Đã hết hạn bổ sung đơn cho ngày 10/12/2026 (hạn chót hết ngày 17/12/2026). Vui lòng liên hệ quản trị viên."
+            "Đã hết hạn bổ sung đơn cho ngày 10/12/2026 (hạn chót hết ngày 17/12/2026)."
         )
         XCTAssertNil(RequestFormRules.deadlineProblem(kind: .attendance, start: twentieth, now: try date("2027-01-01T23:59:00+07:00")))
         XCTAssertEqual(
             RequestFormRules.deadlineProblem(kind: .attendance, start: twentieth, now: try date("2027-01-02T00:00:00+07:00")),
-            "Đã hết hạn bổ sung đơn cho ngày 20/12/2026 (hạn chót hết ngày 01/01/2027). Vui lòng liên hệ quản trị viên."
+            "Đã hết hạn bổ sung đơn cho ngày 20/12/2026 (hạn chót hết ngày 01/01/2027)."
         )
         // Future dates are never locked.
         XCTAssertNil(RequestFormRules.deadlineProblem(kind: .leave, start: try date("2027-01-05T07:30:00+07:00"), now: try date("2026-12-18T09:00:00+07:00")))

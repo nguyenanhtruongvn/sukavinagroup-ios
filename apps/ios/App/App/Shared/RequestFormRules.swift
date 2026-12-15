@@ -521,7 +521,7 @@ enum RequestFormRules {
         guard let lockDate = calendar.date(from: DateComponents(year: lock.0, month: lock.1, day: lock.2, hour: 12)),
               let lastDate = calendar.date(byAdding: .day, value: -1, to: lockDate) else { return nil }
         let last = calendar.dateComponents([.year, .month, .day], from: lastDate)
-        return "Đã hết hạn bổ sung đơn cho ngày \(text(y, m, d)) (hạn chót hết ngày \(text(last.year ?? ty, last.month ?? tm, last.day ?? td))). Vui lòng liên hệ quản trị viên."
+        return "Đã hết hạn bổ sung đơn cho ngày \(text(y, m, d)) (hạn chót hết ngày \(text(last.year ?? ty, last.month ?? tm, last.day ?? td)))."
     }
 
     // MARK: Payload
