@@ -630,7 +630,7 @@ final class AutoCrawlTests: XCTestCase {
         }
         walk(root, chain: [], scroller: nil, clip: window, ancestry: [])
         // Buttons and text outside every scroll view float over scrolled content.
-        let floating = boxes.filter { !$0.inScroll && $0.frame.height < window.height / 3 }.map(\.frame)
+        let floating = boxes.filter { !$0.inScroll && $0.frame.height < window.height / 2 }.map(\.frame)
 
         var found: [(kind: String, label: String, note: String)] = []
         let screen = window.insetBy(dx: -2, dy: -2)
@@ -676,9 +676,15 @@ final class AutoCrawlTests: XCTestCase {
                 let evidence = String(format: "(tương phản %.2f:1, nền %d, chữ %d)", shade.ratio, shade.background, shade.text)
                 // Scrolled under a fixed bar (or the soft edge iOS 26 draws above
                 // and below one): fine while the page can scroll it out.
-                let cover = (bars + floating).first { bar in
+                // A pinned header or footer outside the scroll view (its own
+                // buttons and texts mark it) covers its whole row, not only
+                // where those controls are: an opaque header has no element.
+                let band = floating.map { CGRect(x: window.minX, y: $0.minY, width: window.width, height: $0.height) }
+                let cover = (bars + band).first { bar in
+                    // (A scroll view that lies inside the bar, like a row of
+                    // day chips in a header, is part of the bar: judged.)
                     text.inScroll && bar.insetBy(dx: 0, dy: -24).intersects(text.frame)
-                        && !bar.contains(text.frame)
+                        && !bar.insetBy(dx: -1, dy: -1).contains(text.clip)
                 }
                 if let cover {
                     print("CRAWL: NOTE faint \"\(text.label.prefix(50))\" \(evidence) under a fixed bar at y \(Int(cover.minY))–\(Int(cover.maxY))")
