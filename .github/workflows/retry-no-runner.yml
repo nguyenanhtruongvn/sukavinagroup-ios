@@ -26,6 +26,7 @@ on:
       # uploaded and re-running it is safe (TestFlight run #194, 2026-12-15).
       - "Publish iOS to TestFlight"
       - "Build unsigned iOS IPA"
+      - "Tự dò màn hình iOS 16, 17, 18, 26, 27 (mọi app)"
     types: [completed]
   workflow_dispatch:
     inputs:
