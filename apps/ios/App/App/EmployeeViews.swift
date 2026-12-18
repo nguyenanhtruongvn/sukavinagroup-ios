@@ -699,10 +699,11 @@ struct DashboardView: View {
                 Text(title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.muted)
+                // Every dish in full, also with the largest text size.
                 Text(detail)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.primary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

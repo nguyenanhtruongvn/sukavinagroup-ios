@@ -1861,7 +1861,7 @@ private final class LegacyRequestKindCard: UIControl {
     private let iconTile = UIView()
     private let iconView = UIImageView()
     private let titleLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(16, .heavy, relativeTo: .headline), color: .label, lines: 1)
-    private let descriptionLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(12, .regular, relativeTo: .caption1), color: LegacyRequestStyle.muted, lines: 1)
+    private let descriptionLabel = LegacyRequestStyle.label(nil, LegacyRequestStyle.scaled(12, .regular, relativeTo: .caption1), color: LegacyRequestStyle.muted, lines: 0)
     private let pill = LegacyCapsuleView()
     private var kind: EmployeeRequestKind?
 
@@ -3858,11 +3858,13 @@ struct RequestKindCard: View {
                         .font(.system(size: titleSize, weight: .heavy))
                         .foregroundStyle(AppTheme.text(kind.color, chipAlpha: 0.10))
                         .lineLimit(1)
+                    // As many lines as it needs: on a small iPhone one line
+                    // cut the text short ("Nghỉ phép, nghỉ việc riêng theo…"),
+                    // and two were not enough with the largest text size.
                     Text(kind.pickerDescription)
                         .font(.system(size: descriptionSize))
                         .foregroundStyle(AppTheme.muted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 8)

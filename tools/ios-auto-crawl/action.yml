@@ -43,6 +43,10 @@ inputs:
   scroll-pages:
     required: false
     default: '2'
+  tabs:
+    description: Only these tabs, separated by | (empty = every tab)
+    required: false
+    default: ''
   rows-per-screen:
     required: false
     default: '2'
@@ -83,6 +87,7 @@ runs:
         TEST_RUNNER_CRAWL_MINUTES: ${{ inputs.minutes }}
         TEST_RUNNER_CRAWL_SCROLL_PAGES: ${{ inputs.scroll-pages }}
         TEST_RUNNER_CRAWL_ROWS_PER_SCREEN: ${{ inputs.rows-per-screen }}
+        TEST_RUNNER_CRAWL_TABS: ${{ inputs.tabs }}
         EXECUTABLE: ${{ inputs.executable }}
         UDID: ${{ inputs.udid }}
         SHOTS: ${{ inputs.screenshots-dir }}

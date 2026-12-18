@@ -1,5 +1,5 @@
 name: Test ios 16, 17, 18, 26, 27
-run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub hết máy Mac)', inputs.retry_of) || github.workflow }}
+run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub hết máy Mac)', inputs.retry_of) || format('{0} · {1}{2}', github.workflow, inputs.scope == 'Toàn bộ' && 'toàn bộ' || 'phần thay đổi', inputs.crawl_minutes == '0' && ' · không dò' || '') }}
 
 # Signs in with the test account (repository secrets
 # SUKAVINA_TEST_EMPLOYEE_CODE and SUKAVINA_TEST_PASSWORD), then opens every
@@ -39,6 +39,16 @@ run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub h
 # This repository is public: screenshots and result bundles (they show the
 # test account's data) are not uploaded; the log names each step only.
 #
+# Only what changed (default, "Chỉ phần thay đổi"): the plan job finds the
+# last run that passed on every iOS version and lists the files changed since
+# (tools/ios-auto-crawl/scope.py). .github/ios-test-areas.json maps each file
+# to its tabs and walk tests; the crawl then explores only those tabs and the
+# walk runs only those tests, on every iOS version as before. Shared code
+# (design system, session, networking, models, project, the test tools) or a
+# file in no area means a full run; no iOS change at all means no Mac job.
+# Every earlier change was tested by the run that passed, so nothing between
+# them is skipped. "Toàn bộ" tests everything, e.g. before a TestFlight build.
+#
 # GitHub sometimes has no free Mac for a while ("The job was not acquired by
 # Runner of type hosted even after multiple attempts", 2026-12-14 runs #60
 # and #61). Then "Retry jobs GitHub found no Mac for" (retry-no-runner.yml)
@@ -48,6 +58,13 @@ run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub h
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        description: 'Phạm vi kiểm tra'
+        type: choice
+        options:
+          - 'Chỉ phần thay đổi'
+          - 'Toàn bộ'
+        default: 'Chỉ phần thay đổi'
       # Tick the iOS versions to test (GitHub has no multi-select list).
       ios27:
         description: 'iOS 27'
@@ -93,11 +110,47 @@ jobs:
     if: ${{ inputs.retry_of == '' }}
     name: Versions to test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Earlier runs of this workflow, to find the last one that passed.
+      actions: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       any: ${{ steps.plan.outputs.any }}
       ios16: ${{ steps.plan.outputs.ios16 }}
+      tabs: ${{ steps.scope.outputs.tabs }}
+      walk_tests: ${{ steps.scope.outputs.walk_tests }}
+      crawl_minutes: ${{ steps.scope.outputs.crawl_minutes }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Get the crawler (and its scope script)
+        uses: actions/checkout@v6
+        with:
+          repository: nguyenanhtruongvn/sukavinagroup-ios
+          ref: ${{ github.repository == 'nguyenanhtruongvn/sukavinagroup-ios' && github.sha || 'main' }}
+          sparse-checkout: tools/ios-auto-crawl
+          path: .autocrawl
+
+      - name: What this change touches
+        id: scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: ios-ui-crash-walk.yml
+          RUN_ID: ${{ github.run_id }}
+          SCOPE: ${{ inputs.scope == 'Toàn bộ' && 'full' || 'changes' }}
+          AREAS: .github/ios-test-areas.json
+          CRAWL_MINUTES: ${{ inputs.crawl_minutes || '30' }}
+          SUMMARY: ${{ github.step_summary }}
+        run: |
+          set -euo pipefail
+          python3 .autocrawl/tools/ios-auto-crawl/scope.py >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
       - id: plan
         shell: bash
         run: |
@@ -114,10 +167,12 @@ jobs:
           # Xcode 27's UI testing cannot read iOS 17/18 simulators: there the
           # test runner comes from Xcode 16.4 and drives the Xcode 27 app.
           runners = {'27': ('xcode-27', '27'), '26': ('macos-26', '26'), '18': ('macos-15', '16.4'), '17': ('macos-15', '16.4')}
-          include = [{'ios': v, 'runner': runners[v][0], 'xcode': runners[v][1]} for v in ('27', '26', '18', '17') if chosen[v]]
+          # Nothing the app uses changed since the last full pass: no Mac job.
+          needed = '${{ steps.scope.outputs.run }}' != 'false'
+          include = [{'ios': v, 'runner': runners[v][0], 'xcode': runners[v][1]} for v in ('27', '26', '18', '17') if chosen[v] and needed]
           print('matrix=' + json.dumps({'include': include}))
           print('any=' + ('true' if include else 'false'))
-          print('ios16=' + ('true' if ${{ inputs.ios16 && 'True' || 'False' }} else 'false'))
+          print('ios16=' + ('true' if ${{ inputs.ios16 && 'True' || 'False' }} and needed else 'false'))
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -827,16 +882,25 @@ jobs:
           echo "### iOS ${{ matrix.ios }}: $(echo "$PICKED" | cut -f2) ($(echo "$PICKED" | cut -f3) điểm)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Walk every screen on iOS ${{ matrix.ios }}
-        if: ${{ steps.scripted.outputs.target != '' }}
+        if: ${{ steps.scripted.outputs.target != '' && needs.plan.outputs.walk_tests != 'none' }}
         env:
           TEST_RUNNER_SUKAVINA_TEST_EMPLOYEE_CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE || secrets.TEST_LOGIN_USER }}
           TEST_RUNNER_SUKAVINA_TEST_PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD || secrets.TEST_LOGIN_PASSWORD }}
           TEST_RUNNER_TEST_LOGIN_USER: ${{ secrets.TEST_LOGIN_USER || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
           TEST_RUNNER_TEST_LOGIN_PASSWORD: ${{ secrets.TEST_LOGIN_PASSWORD || secrets.SUKAVINA_TEST_PASSWORD }}
           WALK_TARGET: ${{ steps.scripted.outputs.target }}
+          # Empty: every walk test; else only those this change touches.
+          WALK_TESTS: ${{ needs.plan.outputs.walk_tests }}
         shell: bash
         run: |
           set +e
+          ONLY=("-only-testing:$WALK_TARGET/CrashWalkTests")
+          if [ -n "$WALK_TESTS" ]; then
+            ONLY=()
+            IFS=, read -ra NAMES <<< "$WALK_TESTS"
+            for n in "${NAMES[@]}"; do ONLY+=("-only-testing:$WALK_TARGET/CrashWalkTests/$n"); done
+            echo "Only the walk tests this change touches: $WALK_TESTS"
+          fi
           xcodebuild test-without-building \
             "$IOS_CONTAINER_FLAG" "$IOS_CONTAINER" \
             -scheme "$IOS_SCHEME" \
@@ -844,7 +908,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/dd" \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
-            "-only-testing:$WALK_TARGET/CrashWalkTests" \
+            "${ONLY[@]}" \
             -retry-tests-on-failure -test-iterations 2 \
             > "$RUNNER_TEMP/test.log" 2>&1
           STATUS=$?
@@ -883,7 +947,7 @@ jobs:
       # ---- Tự dò màn hình: runs even when the scripted walk failed ----
       - name: Put the app on the simulator for the crawl
         id: crawlapp
-        if: ${{ always() && steps.sim.outcome == 'success' && (inputs.crawl_minutes || '30') != '0' }}
+        if: ${{ always() && steps.sim.outcome == 'success' && needs.plan.outputs.crawl_minutes != '0' }}
         shell: bash
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -921,7 +985,8 @@ jobs:
           executable: ${{ steps.crawlapp.outputs.executable }}
           login-user: ${{ secrets.TEST_LOGIN_USER || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
           login-password: ${{ secrets.TEST_LOGIN_PASSWORD || secrets.SUKAVINA_TEST_PASSWORD }}
-          minutes: ${{ inputs.crawl_minutes || '30' }}
+          minutes: ${{ needs.plan.outputs.crawl_minutes }}
+          tabs: ${{ needs.plan.outputs.tabs }}
           # Labels of this app that look harmless but change data.
           forbidden: ${{ vars.CRAWL_FORBIDDEN || (github.repository == 'nguyenanhtruongvn/sukavinagroup-ios' && 'Món nước|Món chay|Món thường|Tăng ca|Quét mã nhận món|Bỏ lịch|Tắt mic tất cả|Mời ra|Giao quyền đồng chủ trì|Thu hồi quyền đồng chủ trì|Yêu cầu xóa tài khoản|Ngồi cùng phòng|Chia sẻ màn hình' || '') }}
 
@@ -940,7 +1005,8 @@ jobs:
           executable: ${{ steps.crawlapp.outputs.executable }}
           login-user: ${{ secrets.TEST_LOGIN_USER || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
           login-password: ${{ secrets.TEST_LOGIN_PASSWORD || secrets.SUKAVINA_TEST_PASSWORD }}
-          minutes: ${{ inputs.crawl_minutes || '30' }}
+          minutes: ${{ needs.plan.outputs.crawl_minutes }}
+          tabs: ${{ needs.plan.outputs.tabs }}
           # Labels of this app that look harmless but change data.
           forbidden: ${{ vars.CRAWL_FORBIDDEN || (github.repository == 'nguyenanhtruongvn/sukavinagroup-ios' && 'Món nước|Món chay|Món thường|Tăng ca|Quét mã nhận món|Bỏ lịch|Tắt mic tất cả|Mời ra|Giao quyền đồng chủ trì|Thu hồi quyền đồng chủ trì|Yêu cầu xóa tài khoản|Ngồi cùng phòng|Chia sẻ màn hình' || '') }}
 
