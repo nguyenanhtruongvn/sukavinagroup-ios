@@ -126,6 +126,7 @@ final class AutoCrawlTests: XCTestCase {
         } else {
             print("CRAWL: tabs \(tabs.map(\.shown).joined(separator: ", "))")
             for tab in tabs where withinBudget {
+                backToTabs(tab)
                 guard tap(tab, path: []) else { continue }
                 explore(path: [tab], depth: 0)
             }
@@ -252,7 +253,9 @@ final class AutoCrawlTests: XCTestCase {
                 let shown = node.label.isEmpty ? firstText(node) : node.label
                 let frame = node.frame
                 let onScreen = frame.width > 4 && frame.height > 4 && window.intersects(frame)
-                let isBack = navHere && Self.closeWords.contains(where: { $0.caseInsensitiveCompare(node.label) == .orderedSame })
+                // Back and close buttons only close: they are how the crawl gets back.
+                let isBack = Self.closeWords.contains(where: { $0.caseInsensitiveCompare(node.label) == .orderedSame })
+                    || (navHere && node.label.isEmpty == false && index == 0 && node.frame.minX < window.width * 0.25 && node.elementType == .button && Self.isBackLike(node.identifier))
                 if node.isEnabled && onScreen && !isBack && !shown.isEmpty {
                     if isForbidden(shown) || isForbidden(node.identifier) {
                         skippedLabels.insert(shown)
@@ -362,6 +365,35 @@ final class AutoCrawlTests: XCTestCase {
         return false
     }
 
+    static func isBackLike(_ identifier: String) -> Bool {
+        identifier == "BackButton" || identifier.lowercased().contains("back")
+    }
+
+    /// Before the next tab: close whatever covers the tab bar, else start again.
+    private func backToTabs(_ tab: Control) {
+        for _ in 0..<4 {
+            let element = resolve(tab)
+            if element.exists && element.isHittable { return }
+            if !dismissAlertIfAny() && !closeSomething() { break }
+        }
+        let element = resolve(tab)
+        if element.exists && element.isHittable { return }
+        launch()
+        signInIfNeeded()
+    }
+
+    /// iOS prompts after signing in ("Save Password?") and similar.
+    private func dismissPrompts() {
+        for _ in 0..<2 {
+            var closed = false
+            for title in ["Not Now", "Để sau", "Không phải bây giờ", "Lúc khác"] {
+                let button = app.buttons[title].firstMatch
+                if button.exists && button.isHittable { button.tap(); pause(1.5); closed = true }
+            }
+            if !closed { return }
+        }
+    }
+
     // MARK: - Launch and sign-in
 
     private func launch() {
@@ -374,6 +406,7 @@ final class AutoCrawlTests: XCTestCase {
             pause(1)
         }
         pause(2)
+        dismissPrompts()
     }
 
     private func signInIfNeeded() {
@@ -402,6 +435,7 @@ final class AutoCrawlTests: XCTestCase {
         }
         XCTAssertFalse(app.secureTextFields.firstMatch.exists, "Still on the sign-in form after signing in (wrong test account?).")
         pause(3)
+        dismissPrompts()
         print("CRAWL: signed in")
     }
 
