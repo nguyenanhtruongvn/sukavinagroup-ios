@@ -1,0 +1,553 @@
+import XCTest
+
+/// App-independent crash crawl. It knows nothing about the app under test:
+/// it launches the app by bundle identifier, signs in when it finds a
+/// password field (and the workflow passed a test account), then explores
+/// on its own: every tab, then the buttons and the first rows of each screen
+/// it reaches, a few levels deep, going back after each one. After every tap
+/// the app must still be running; a crash is recorded with the path that led
+/// to it, the app is relaunched and the crawl goes on, and the test fails at
+/// the end if anything crashed.
+///
+/// Read-only by design: it never types into the app (except the sign-in
+/// form) and never taps a control whose label looks like it sends, saves,
+/// buys, deletes, approves, joins or signs out (`dangerAnywhere`,
+/// `dangerAtStart`, plus the app's own words from CRAWL_FORBIDDEN). Switches,
+/// sliders, text fields, links and unlabelled controls are left alone.
+///
+/// Settings come from environment variables; xcodebuild passes
+/// TEST_RUNNER_<NAME> to the test as <NAME>:
+///   CRAWL_BUNDLE_ID        app to test (required)
+///   CRAWL_LOGIN_USER       test account, used only if a sign-in form shows
+///   CRAWL_LOGIN_PASSWORD
+///   CRAWL_FORBIDDEN        extra labels never to tap, separated by |
+///   CRAWL_MAX_STEPS        taps before stopping (default 250)
+///   CRAWL_MAX_DEPTH        screens deep from a tab (default 4)
+///   CRAWL_MINUTES          time budget (default 30)
+///   CRAWL_ROWS_PER_SCREEN  list rows opened per screen (default 2)
+final class AutoCrawlTests: XCTestCase {
+
+    // MARK: - Words never tapped
+
+    /// Anywhere in a label: destructive or money/account actions.
+    static let dangerAnywhere = [
+        "xóa", "xoá", "delete", "remove", "đăng xuất", "sign out", "log out", "logout",
+        "thanh toán", "pay", "purchase", "chuyển khoản", "chuyển tiền", "reset", "chặn", "block",
+    ]
+
+    /// At the start of a label: the verb of an action that sends or changes
+    /// something. ("Cài đặt" and "Tóm tắt" stay allowed: the word is not first.)
+    static let dangerAtStart = [
+        "gửi", "send", "submit", "nộp", "xác nhận", "confirm", "duyệt", "phê duyệt", "approve",
+        "từ chối", "reject", "decline", "hủy", "huỷ", "cancel", "lưu", "save", "mua", "buy",
+        "đặt", "order", "book", "hoàn tất", "finish", "complete", "kết thúc", "end", "tham gia",
+        "join", "vào họp", "gọi", "call", "chia sẻ", "share", "tải lên", "upload", "đăng", "post",
+        "publish", "bình luận", "comment", "mời", "invite", "khóa", "khoá", "lock", "rời", "leave",
+        "đồng ý", "agree", "accept", "ok", "có", "yes", "tiếp tục", "continue", "cập nhật", "update",
+        "gia hạn", "extend", "nạp", "rút", "bật", "tắt", "turn on", "turn off", "quét", "scan",
+        "đổi mật khẩu", "change password", "báo cáo", "report", "giơ tay", "hạ tay", "kết nối lại",
+    ]
+
+    /// Buttons that close a sheet or go back (used only to get back).
+    static let closeWords = ["Đóng", "Close", "Hủy", "Huỷ", "Cancel", "Quay lại", "Back", "Trở về", "Không", "No", "Not Now", "Để sau"]
+
+    static let signInWords = ["đăng nhập", "sign in", "log in", "login", "tiếp tục", "continue"]
+
+    // MARK: - State
+
+    private var app: XCUIApplication!
+    private var bundleID = ""
+    private var user = ""
+    private var password = ""
+    private var forbiddenAnywhere: [[String]] = []
+    private var forbiddenAtStart: [[String]] = []
+    private var maxSteps = 250
+    private var maxDepth = 4
+    private var rowsPerScreen = 2
+    private var deadline = Date()
+
+    private var step = 0
+    private var exploredScreens = Set<String>()
+    private var triedControls = Set<String>()
+    private var crashes: [String] = []
+    private var skippedLabels = Set<String>()
+    private var openedScreens = 0
+    /// Signature of the screen after the last tap (saves a snapshot per control).
+    private var currentScreen = ""
+    /// Each tab gets an equal share of the remaining time.
+    private var tabDeadline = Date.distantFuture
+
+    private struct Control {
+        let key: String
+        let type: XCUIElement.ElementType
+        let identifier: String
+        let label: String
+        let index: Int
+        let shown: String
+        let isTab: Bool
+    }
+
+    // MARK: - Test
+
+    override func setUpWithError() throws {
+        continueAfterFailure = true
+        let env = ProcessInfo.processInfo.environment
+        bundleID = env["CRAWL_BUNDLE_ID"] ?? ""
+        user = env["CRAWL_LOGIN_USER"] ?? ""
+        password = env["CRAWL_LOGIN_PASSWORD"] ?? ""
+        maxSteps = Int(env["CRAWL_MAX_STEPS"] ?? "") ?? 250
+        maxDepth = Int(env["CRAWL_MAX_DEPTH"] ?? "") ?? 4
+        rowsPerScreen = Int(env["CRAWL_ROWS_PER_SCREEN"] ?? "") ?? 2
+        deadline = Date().addingTimeInterval((Double(env["CRAWL_MINUTES"] ?? "") ?? 30) * 60)
+        let extra = (env["CRAWL_FORBIDDEN"] ?? "")
+            .split(whereSeparator: { $0 == "|" || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        // The app's own words are matched anywhere in a label.
+        forbiddenAnywhere = (Self.dangerAnywhere + extra).map(Self.words).filter { !$0.isEmpty }
+        forbiddenAtStart = Self.dangerAtStart.map(Self.words).filter { !$0.isEmpty }
+
+        try XCTSkipIf(bundleID.isEmpty, "CRAWL_BUNDLE_ID is not set.")
+        app = XCUIApplication(bundleIdentifier: bundleID)
+        addUIInterruptionMonitor(withDescription: "System alert") { alert in
+            for title in ["Allow", "Cho phép", "Allow While Using App", "Cho phép khi dùng ứng dụng", "OK",
+                          "Don’t Allow", "Không cho phép", "Not Now", "Để sau"] {
+                let button = alert.buttons[title]
+                if button.exists { button.tap(); return true }
+            }
+            return false
+        }
+    }
+
+    func testCrawlEveryScreenWithoutChangingData() throws {
+        print("CRAWL: app \(bundleID), up to \(maxSteps) taps, \(maxDepth) screens deep")
+        launch()
+        signInIfNeeded()
+
+        let tabs = tabControls()
+        if tabs.isEmpty {
+            explore(path: [], depth: 0)
+        } else {
+            print("CRAWL: tabs \(tabs.map(\.shown).joined(separator: ", "))")
+            for (number, tab) in tabs.enumerated() {
+                tabDeadline = .distantFuture
+                guard withinBudget else { break }
+                let share = deadline.timeIntervalSinceNow / Double(tabs.count - number)
+                tabDeadline = Date().addingTimeInterval(share)
+                backToTabs(tab)
+                guard tap(tab, path: []) else { continue }
+                explore(path: [tab], depth: 0)
+            }
+            tabDeadline = .distantFuture
+        }
+        rotateAndBackground()
+
+        print("CRAWL: done. \(step) taps, \(openedScreens) screens opened, \(exploredScreens.count) distinct screens, \(crashes.count) crash(es).")
+        if !skippedLabels.isEmpty {
+            print("CRAWL: never tapped (safety words): \(skippedLabels.sorted().prefix(80).joined(separator: " · "))")
+        }
+        for crash in crashes { print("CRAWL: CRASH \(crash)") }
+        XCTAssertTrue(crashes.isEmpty, "The app crashed \(crashes.count) time(s):\n" + crashes.joined(separator: "\n"))
+    }
+
+    // MARK: - Exploring
+
+    private var withinBudget: Bool { step < maxSteps && Date() < deadline && Date() < tabDeadline }
+
+    private func explore(path: [Control], depth: Int) {
+        dismissPrompts()
+        let screen = signature()
+        currentScreen = screen
+        guard !exploredScreens.contains(screen) else { return }
+        exploredScreens.insert(screen)
+        guard depth < maxDepth else { return }
+
+        let controls = screenControls()
+        print("CRAWL: screen \(describe(path)) – \(controls.count) control(s) to try")
+        for control in controls where withinBudget {
+            let tried = screen + "#" + control.key
+            guard !triedControls.contains(tried) else { continue }
+            triedControls.insert(tried)
+            // Still on this screen? If not (and it cannot be reached again), stop here.
+            if currentScreen != screen && !returnTo(screen, path: path) { return }
+            guard tap(control, path: path) else { continue }
+            if currentScreen != screen {
+                openedScreens += 1
+                explore(path: path + [control], depth: depth + 1)
+                if !returnTo(screen, path: path) { return }
+            }
+        }
+    }
+
+    /// Taps a control and checks the app afterwards. False when it was not
+    /// tappable or the app crashed (the app is relaunched then).
+    @discardableResult
+    private func tap(_ control: Control, path: [Control]) -> Bool {
+        dismissPrompts()
+        let element = resolve(control)
+        guard element.exists, element.isHittable else {
+            if control.isTab { print("CRAWL: tab \(control.shown) cannot be tapped (exists: \(element.exists)); on screen: \(visibleButtons())") }
+            return false
+        }
+        step += 1
+        let where_ = describe(path + [control])
+        print("CRAWL: step \(step) \(where_)")
+        guard safeTap(element) else { return false }
+        pause(1.2)
+        if app.state == .notRunning || app.state == .unknown {
+            pause(1)
+            if app.state == .notRunning || app.state == .unknown {
+                crashes.append("after step \(step): \(where_)")
+                print("CRAWL: !!! the app stopped after step \(step): \(where_)")
+                keepScreenshot("crash \(step)")
+                launch()
+                signInIfNeeded()
+                currentScreen = signature()
+                return false
+            }
+        }
+        if app.state != .runningForeground {
+            // Opened another app (browser, settings, mail): come back.
+            app.activate()
+            pause(1)
+        }
+        dismissAlertIfAny()
+        keepScreenshot(where_)
+        currentScreen = signature()
+        return true
+    }
+
+    // MARK: - Finding controls
+
+    private func tabControls() -> [Control] {
+        guard let root = try? app.snapshot() else { return [] }
+        var result: [Control] = []
+        var seen: [String: Int] = [:]
+        func walk(_ node: XCUIElementSnapshot, inTabBar: Bool) {
+            let here = inTabBar || node.elementType == .tabBar
+            if here && node.elementType == .button && node.isEnabled {
+                let label = node.label
+                let base = "tab|\(node.identifier)|\(label)"
+                let index = seen[base, default: 0]
+                seen[base] = index + 1
+                if !label.isEmpty && !isForbidden(label) {
+                    result.append(Control(key: base + "|\(index)", type: .button, identifier: node.identifier,
+                                          label: label, index: index, shown: label, isTab: true))
+                }
+                return
+            }
+            for child in node.children { walk(child, inTabBar: here) }
+        }
+        walk(root, inTabBar: false)
+        return result
+    }
+
+    private func screenControls() -> [Control] {
+        guard let root = try? app.snapshot() else { return [] }
+        let window = root.frame
+        var buttons: [Control] = []
+        var rows: [Control] = []
+        var seen: [String: Int] = [:]
+
+        func firstText(_ node: XCUIElementSnapshot) -> String {
+            if node.elementType == .staticText && !node.label.isEmpty { return node.label }
+            for child in node.children {
+                let text = firstText(child)
+                if !text.isEmpty { return text }
+            }
+            return ""
+        }
+
+        func walk(_ node: XCUIElementSnapshot, skip: Bool, inNavBar: Bool) {
+            let type = node.elementType
+            let skipHere = skip || type == .tabBar || type == .keyboard || type == .statusBar
+            let navHere = inNavBar || type == .navigationBar
+            if !skipHere && (type == .button || type == .cell || type == .menuItem) {
+                let base = "\(type.rawValue)|\(node.identifier)|\(node.label)"
+                let index = seen[base, default: 0]
+                seen[base] = index + 1
+                let shown = node.label.isEmpty ? firstText(node) : node.label
+                let frame = node.frame
+                let onScreen = frame.width > 4 && frame.height > 4 && window.intersects(frame)
+                // Back and close buttons only close: they are how the crawl gets back.
+                let isBack = Self.closeWords.contains(where: { $0.caseInsensitiveCompare(node.label) == .orderedSame })
+                    || (navHere && node.label.isEmpty == false && index == 0 && node.frame.minX < window.width * 0.25 && node.elementType == .button && Self.isBackLike(node.identifier))
+                if node.isEnabled && onScreen && !isBack && !shown.isEmpty {
+                    if isForbidden(shown) || isForbidden(node.identifier) {
+                        skippedLabels.insert(shown)
+                    } else {
+                        let control = Control(key: base + "|\(index)", type: type, identifier: node.identifier,
+                                              label: node.label, index: index, shown: shown, isTab: false)
+                        if type == .cell { rows.append(control) } else { buttons.append(control) }
+                    }
+                }
+                if type == .button { return }
+            }
+            for child in node.children { walk(child, skip: skipHere, inNavBar: navHere) }
+        }
+        walk(root, skip: false, inNavBar: false)
+        // Buttons first (they switch and open things), then a few rows of each list.
+        return Array(buttons.prefix(30)) + Array(rows.prefix(rowsPerScreen))
+    }
+
+    private func resolve(_ control: Control) -> XCUIElement {
+        if control.isTab {
+            // By name only: on iOS 26/27 the tab bar's identifiers and even its
+            // element type can change after a relaunch.
+            let inBar = app.tabBars.buttons.matching(NSPredicate(format: "label == %@", control.label)).firstMatch
+            if inBar.exists { return inBar }
+            return app.buttons.matching(NSPredicate(format: "label == %@", control.label)).firstMatch
+        }
+        return app.descendants(matching: control.type)
+            .matching(NSPredicate(format: "identifier == %@ AND label == %@", control.identifier, control.label))
+            .element(boundBy: control.index)
+    }
+
+    // MARK: - Where am I
+
+    /// What identifies a screen: navigation titles and the first labels on it,
+    /// leaving out anything with digits (clocks, counters, dates change).
+    private func signature() -> String {
+        guard let root = try? app.snapshot() else { return "?" }
+        var titles: [String] = []
+        var texts: [(CGFloat, String)] = []
+        var overlays: [String] = []
+        func walk(_ node: XCUIElementSnapshot, skip: Bool) {
+            let type = node.elementType
+            if type == .tabBar || type == .keyboard || type == .statusBar { return }
+            if type == .navigationBar { titles.append(node.identifier) }
+            if type == .alert || type == .sheet { overlays.append("\(type.rawValue)") }
+            if type == .staticText, !node.label.isEmpty, node.label.count <= 40,
+               node.label.rangeOfCharacter(from: .decimalDigits) == nil {
+                texts.append((node.frame.minY, node.label))
+            }
+            for child in node.children { walk(child, skip: skip) }
+        }
+        walk(root, skip: false)
+        let first = texts.sorted { $0.0 < $1.0 }.prefix(8).map(\.1)
+        return (titles + overlays + first).joined(separator: "|")
+    }
+
+    private func returnTo(_ screen: String, path: [Control]) -> Bool {
+        defer { currentScreen = signature() }
+        for _ in 0..<4 {
+            if signature() == screen { return true }
+            if dismissAlertIfAny() { continue }
+            if closeSomething() { continue }
+            break
+        }
+        if signature() == screen { return true }
+        // Lost: start the app again and replay the path.
+        launch()
+        signInIfNeeded()
+        for control in path {
+            let element = resolve(control)
+            guard element.waitForExistence(timeout: 6), element.isHittable, safeTap(element) else { return false }
+            pause(1.2)
+        }
+        return signature() == screen
+    }
+
+    /// One step back: the navigation back button, a close button, a swipe
+    /// down for sheets, a tap outside for menus.
+    private func closeSomething() -> Bool {
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        if back.exists, back.isHittable, !isForbidden(back.label) {
+            if safeTap(back) { pause(1.2); return true }
+        }
+        for title in Self.closeWords {
+            let button = app.buttons[title].firstMatch
+            if button.exists && button.isHittable && safeTap(button) { pause(1.2); return true }
+        }
+        let before = signature()
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+        top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        pause(1.2)
+        if signature() != before { return true }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        pause(1)
+        return signature() != before
+    }
+
+    @discardableResult
+    private func dismissAlertIfAny() -> Bool {
+        let alert = app.alerts.firstMatch
+        guard alert.exists else { return false }
+        print("CRAWL: alert “\(alert.label)”")
+        for title in Self.closeWords {
+            let button = alert.buttons[title]
+            if button.exists { button.tap(); pause(1); return true }
+        }
+        // A single button only acknowledges.
+        if alert.buttons.count == 1 { alert.buttons.element(boundBy: 0).tap(); pause(1); return true }
+        return false
+    }
+
+    static func isBackLike(_ identifier: String) -> Bool {
+        identifier == "BackButton" || identifier.lowercased().contains("back")
+    }
+
+    /// Before the next tab: close whatever covers the tab bar, else start again.
+    private func backToTabs(_ tab: Control) {
+        for _ in 0..<4 {
+            let element = resolve(tab)
+            if element.exists && element.isHittable { return }
+            if !dismissAlertIfAny() && !closeSomething() { break }
+        }
+        let element = resolve(tab)
+        if element.exists && element.isHittable { return }
+        print("CRAWL: tab bar covered, starting the app again")
+        launch()
+        signInIfNeeded()
+    }
+
+    private static let promptWords = ["Not Now", "Để sau", "Không phải bây giờ", "Lúc khác", "Không bây giờ"]
+
+    private func anyPrompt() -> Bool {
+        Self.promptWords.contains { app.buttons[$0].firstMatch.exists }
+    }
+
+    /// Labels of the buttons that can be tapped now (for the log).
+    private func visibleButtons() -> String {
+        app.buttons.allElementsBoundByIndex.prefix(40)
+            .filter { $0.exists && $0.isHittable && !$0.label.isEmpty }
+            .prefix(15).map(\.label).joined(separator: " · ")
+    }
+
+    /// iOS prompts after signing in ("Save Password?") and similar.
+    private func dismissPrompts() {
+        for _ in 0..<2 {
+            var closed = false
+            for title in Self.promptWords {
+                let button = app.buttons[title].firstMatch
+                if button.exists && button.isHittable && safeTap(button) { pause(1.5); closed = true }
+            }
+            if !closed { return }
+        }
+    }
+
+    // MARK: - Launch and sign-in
+
+    private func launch() {
+        // A new XCUIApplication each time: the old one may have lost track of
+        // the process, and then its launch()/terminate() fail the test with
+        // "Failed to terminate <app>:0" (runs 7 and 8) without any crash.
+        if step > 0 {
+            XCUIDevice.shared.press(.home)
+            pause(1)
+            app = XCUIApplication(bundleIdentifier: bundleID)
+        }
+        app.launch()
+        // Wait for the first screen (a fresh simulator can be slow).
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
+            if app.buttons.count + app.staticTexts.count + app.textFields.count > 0 { break }
+            pause(1)
+        }
+        pause(2)
+        dismissPrompts()
+    }
+
+    private func signInIfNeeded() {
+        let secure = app.secureTextFields.firstMatch
+        guard secure.waitForExistence(timeout: 5) else { return }
+        guard !user.isEmpty, !password.isEmpty else {
+            print("CRAWL: a sign-in form is shown but no test account was given; crawling the signed-out screens only")
+            return
+        }
+        // The field above the password one takes the user name.
+        let fields = app.textFields.allElementsBoundByIndex.filter { $0.exists && $0.frame.minY < secure.frame.minY }
+        if let field = fields.last ?? app.textFields.allElementsBoundByIndex.first {
+            field.tap(); field.typeText(user)
+        }
+        secure.tap(); secure.typeText(password)
+        let signIn = app.buttons.allElementsBoundByIndex.first { button in
+            let label = Self.words(button.label)
+            return button.exists && Self.signInWords.map(Self.words).contains(where: { $0 == label })
+        }
+        if let signIn, signIn.isHittable { signIn.tap() } else { secure.typeText("\n") }
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline && app.secureTextFields.firstMatch.exists { pause(1) }
+        if app.secureTextFields.firstMatch.exists {
+            app.tap() // a pending system alert
+            pause(3)
+        }
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists, "Still on the sign-in form after signing in (wrong test account?).")
+        // iOS may offer to save the password a few seconds later.
+        for _ in 0..<8 {
+            pause(1)
+            if anyPrompt() { dismissPrompts(); break }
+        }
+        print("CRAWL: signed in")
+    }
+
+    // MARK: - Rotation and background
+
+    private func rotateAndBackground() {
+        guard app.state == .runningForeground else { return }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        pause(2)
+        XCUIDevice.shared.orientation = .portrait
+        pause(2)
+        XCUIDevice.shared.press(.home)
+        pause(3)
+        app.activate()
+        pause(3)
+        step += 1
+        print("CRAWL: step \(step) rotate and background")
+        if app.state != .runningForeground {
+            crashes.append("after rotating the screen and going to the background")
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func isForbidden(_ text: String) -> Bool {
+        let label = Self.words(text)
+        guard !label.isEmpty else { return false }
+        for phrase in forbiddenAnywhere where Self.contains(label, phrase) { return true }
+        for phrase in forbiddenAtStart where label.starts(with: phrase) { return true }
+        return false
+    }
+
+    /// Lower case, composed accents, split into words.
+    static func words(_ text: String) -> [String] {
+        text.precomposedStringWithCanonicalMapping.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+    }
+
+    static func contains(_ words: [String], _ phrase: [String]) -> Bool {
+        guard !phrase.isEmpty, words.count >= phrase.count else { return false }
+        for start in 0...(words.count - phrase.count) where Array(words[start..<start + phrase.count]) == phrase {
+            return true
+        }
+        return false
+    }
+
+    private func describe(_ path: [Control]) -> String {
+        path.isEmpty ? "(start)" : path.map { String($0.shown.prefix(40)) }.joined(separator: " › ")
+    }
+
+    private func keepScreenshot(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = String(format: "%03d %@", step, name)
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    /// Taps the element's centre by coordinate: if the screen changes between
+    /// the check and the tap, this taps empty space instead of failing the test.
+    private func safeTap(_ element: XCUIElement) -> Bool {
+        let frame = element.frame
+        guard frame.width > 0, frame.height > 0 else { return false }
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+            .tap()
+        return true
+    }
+
+    private func pause(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+}

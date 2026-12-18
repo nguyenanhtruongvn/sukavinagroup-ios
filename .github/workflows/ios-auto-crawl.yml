@@ -1,0 +1,407 @@
+name: Tự dò màn hình iOS 16, 17, 18, 26, 27 (mọi app)
+
+# App-independent crash crawl (tools/ios-auto-crawl). Unlike "Test ios 16,
+# 17, 18, 26, 27" it has no script per screen: it builds any iOS app for the
+# simulator, installs it, signs in if it finds a password field, then taps its
+# way through tabs, buttons and the first list rows on its own (never a
+# control that sends, saves, buys, deletes or signs out) and fails if the app
+# stops running. New screens and other apps are covered without new code.
+#
+# Other repositories call it (see tools/ios-auto-crawl/README.md):
+#   jobs:
+#     crawl:
+#       uses: nguyenanhtruongvn/sukavinagroup-ios/.github/workflows/ios-auto-crawl.yml@main
+#       with: { project: MyApp/MyApp.xcodeproj, scheme: MyApp }
+#       secrets: { login_user: ..., login_password: ... }
+# Run here by hand it crawls the Sukavina app.
+#
+# Same simulator layout as the Sukavina walk: the app is built once with
+# Xcode 27; iOS 17/18 use Xcode 16.4's test runner (Xcode 27's cannot read
+# those simulators); iOS 16 gets a launch check only (no available Xcode can
+# run UI tests on an iOS 16 simulator on GitHub's runners).
+#
+# Screenshots stay inside the job unless upload_screenshots is set: this
+# repository is public and the screens show the test account's data.
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: 'Path to the .xcodeproj or .xcworkspace'
+        type: string
+        required: true
+      scheme:
+        description: 'Scheme that builds the app'
+        type: string
+        required: true
+      configuration:
+        type: string
+        default: Debug
+      ios_versions:
+        description: 'iOS versions, comma separated (16 = launch check only)'
+        type: string
+        default: '27,26,18,17,16'
+      forbidden:
+        description: 'Extra labels never to tap, separated by |'
+        type: string
+        default: ''
+      max_steps:
+        type: number
+        default: 250
+      max_depth:
+        type: number
+        default: 4
+      minutes:
+        description: 'Time budget of the crawl per iOS version'
+        type: number
+        default: 30
+      upload_screenshots:
+        description: 'Keep the screenshots as an artifact (private repositories)'
+        type: boolean
+        default: false
+      tool_ref:
+        description: 'Branch or tag of the crawler in nguyenanhtruongvn/sukavinagroup-ios'
+        type: string
+        default: main
+      runner_xcode27:
+        type: string
+        default: xcode-27
+    secrets:
+      login_user:
+        required: false
+      login_password:
+        required: false
+  workflow_dispatch:
+    inputs:
+      ios_versions:
+        description: 'iOS versions, comma separated (16 = launch check only)'
+        type: string
+        default: '27,26,18,17,16'
+      max_steps:
+        description: 'Taps per iOS version'
+        type: number
+        default: 250
+      minutes:
+        description: 'Minutes per iOS version'
+        type: number
+        default: 30
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-auto-crawl-${{ github.repository }}-${{ github.ref }}-${{ inputs.scheme || 'App' }}
+  cancel-in-progress: true
+
+env:
+  # Run by hand in this repository: the Sukavina app and its test account.
+  PROJECT: ${{ inputs.project || 'apps/ios/App/App.xcodeproj' }}
+  SCHEME: ${{ inputs.scheme || 'App' }}
+  CONFIGURATION: ${{ inputs.configuration || 'Debug' }}
+  FORBIDDEN: ${{ inputs.project && inputs.forbidden || 'Món nước|Món chay|Món thường|Tăng ca|Quét mã nhận món|Bỏ lịch|Tắt mic tất cả|Mời ra|Giao quyền đồng chủ trì|Thu hồi quyền đồng chủ trì|Yêu cầu xóa tài khoản|Ngồi cùng phòng|Chia sẻ màn hình' }}
+  TOOL_REPO: nguyenanhtruongvn/sukavinagroup-ios
+  TOOL_REF: ${{ inputs.tool_ref || github.sha }}
+
+jobs:
+  plan:
+    name: Versions to test
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+      ios16: ${{ steps.plan.outputs.ios16 }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          VERSIONS: ${{ inputs.ios_versions || '27,26,18,17,16' }}
+          RUNNER27: ${{ inputs.runner_xcode27 || 'xcode-27' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          chosen = {v.strip() for v in os.environ['VERSIONS'].split(',') if v.strip()}
+          runners = {'27': (os.environ['RUNNER27'], '27'), '26': ('macos-26', '26'), '18': ('macos-15', '16.4'), '17': ('macos-15', '16.4')}
+          include = [{'ios': v, 'runner': runners[v][0], 'xcode': runners[v][1]} for v in ('27', '26', '18', '17') if v in chosen]
+          print('matrix=' + json.dumps({'include': include}))
+          print('any=' + ('true' if include else 'false'))
+          print('ios16=' + ('true' if '16' in chosen else 'false'))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  app:
+    name: Build the app (Xcode 27, simulator)
+    needs: plan
+    runs-on: ${{ inputs.runner_xcode27 || 'xcode-27' }}
+    timeout-minutes: 45
+    outputs:
+      bundle_id: ${{ steps.build.outputs.bundle_id }}
+      app_name: ${{ steps.build.outputs.app_name }}
+      executable: ${{ steps.build.outputs.executable }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build ${{ env.SCHEME }} for the simulator
+        id: build
+        shell: bash
+        run: |
+          set +e
+          XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1)"
+          [ -n "$XCODE_APP" ] && sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          case "$PROJECT" in
+            *.xcworkspace) KIND=-workspace ;;
+            *) KIND=-project ;;
+          esac
+          # CocoaPods projects: install the pods next to the workspace first.
+          DIR="$(dirname "$PROJECT")"
+          if [ "$KIND" = -workspace ] && [ -f "$DIR/Podfile" ] && [ ! -d "$DIR/Pods" ]; then
+            (cd "$DIR" && pod install) || exit 1
+          fi
+          xcodebuild build "$KIND" "$PROJECT" -scheme "$SCHEME" -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            > "$RUNNER_TEMP/build.log" 2>&1
+          STATUS=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -n 40
+          [ $STATUS -eq 0 ] || exit $STATUS
+          # The scheme's app: the first target whose product is a .app.
+          APP_NAME="$(xcodebuild -showBuildSettings -json "$KIND" "$PROJECT" -scheme "$SCHEME" -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" 2>/dev/null | python3 -c "
+          import json, sys
+          for t in json.load(sys.stdin):
+              s = t.get('buildSettings', {})
+              if s.get('WRAPPER_EXTENSION') == 'app':
+                  print(s.get('FULL_PRODUCT_NAME', '')); break
+          ")"
+          PRODUCTS="$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator | head -n 1)"
+          [ -n "$APP_NAME" ] && [ -d "$PRODUCTS/$APP_NAME" ] || APP_NAME="$(cd "$PRODUCTS" && ls -d *.app | head -n 1)"
+          if [ -z "$APP_NAME" ]; then echo "::error::No .app was built by scheme $SCHEME."; exit 1; fi
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PRODUCTS/$APP_NAME/Info.plist")"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PRODUCTS/$APP_NAME/Info.plist")"
+          echo "App: $APP_NAME ($BUNDLE_ID)"
+          (cd "$PRODUCTS" && ditto -c -k --keepParent "$APP_NAME" "$GITHUB_WORKSPACE/app-under-test.zip")
+          {
+            echo "bundle_id=$BUNDLE_ID"
+            echo "app_name=$APP_NAME"
+            echo "executable=$EXECUTABLE"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autocrawl-app
+          path: app-under-test.zip
+          retention-days: 1
+
+  launch-ios16:
+    name: iOS 16 launch check
+    needs: [plan, app]
+    if: ${{ needs.plan.outputs.ios16 == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: autocrawl-app
+
+      - name: Launch on iOS 16 and check it keeps running
+        shell: bash
+        env:
+          BUNDLE_ID: ${{ needs.app.outputs.bundle_id }}
+          APP_NAME: ${{ needs.app.outputs.app_name }}
+        run: |
+          set -uo pipefail
+          find_runtime() {
+            xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          rts = [r for r in json.load(sys.stdin)['runtimes'] if r.get('platform') == 'iOS' and r.get('isAvailable') and r['version'].split('.')[0] == '16']
+          print(rts[-1]['identifier'] if rts else '')
+          "
+          }
+          RUNTIME="$(find_runtime)"
+          if [ -z "$RUNTIME" ]; then
+            X16="$(ls -d /Applications/Xcode_16.4*.app 2>/dev/null | head -n 1)"
+            [ -n "$X16" ] && sudo xcode-select --switch "$X16/Contents/Developer"
+            sudo xcodebuild -downloadPlatform iOS -buildVersion 16.4 2>&1 | grep -vE "%|Preparing" | tail -n 5 || true
+            if [ -z "$(find_runtime)" ]; then
+              command -v xcodes >/dev/null || brew install xcodesorg/made/xcodes >/dev/null 2>&1
+              sudo xcodes runtimes install "iOS 16.4" 2>&1 | grep -v "%" | tail -n 10 || true
+            fi
+            RUNTIME="$(find_runtime)"
+          fi
+          if [ -z "$RUNTIME" ]; then echo "::error::No iOS 16 simulator runtime."; exit 1; fi
+          DEVICE_TYPE="$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          rt = [r for r in json.load(sys.stdin)['runtimes'] if r['identifier'] == sys.argv[1]][0]
+          print([d['identifier'] for d in rt.get('supportedDeviceTypes', []) if d['name'].startswith('iPhone')][-1])
+          " "$RUNTIME")"
+          ditto -x -k app-under-test.zip .
+          UDID="$(xcrun simctl create "Crawl iOS 16" "$DEVICE_TYPE" "$RUNTIME")"
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null
+          mkdir -p ~/Library/Logs/DiagnosticReports
+          BEFORE="$(date +%s)"
+          xcrun simctl install "$UDID" "$APP_NAME"
+          LAUNCH="$(xcrun simctl launch "$UDID" "$BUNDLE_ID")"
+          echo "$LAUNCH"
+          PID="$(echo "$LAUNCH" | awk -F': ' '{print $2}')"
+          sleep 20
+          CRASHED=""
+          for f in ~/Library/Logs/DiagnosticReports/*.ips; do
+            [ -e "$f" ] || continue
+            [ "$(stat -f %m "$f")" -ge "$BEFORE" ] || continue
+            if grep -q "$BUNDLE_ID" "$f"; then echo "== $f"; head -c 8000 "$f"; echo; CRASHED=1; fi
+          done
+          if [ -n "$CRASHED" ]; then echo "::error::The app crashed on iOS 16."; exit 1; fi
+          if ! ps -p "$PID" > /dev/null; then echo "::error::The app is not running 20 s after launch on iOS 16."; exit 1; fi
+          echo "iOS 16 ($RUNTIME): launched and still running after 20 s."
+
+  crawl:
+    name: Crawl iOS ${{ matrix.ios }}
+    needs: [plan, app]
+    if: ${{ needs.plan.outputs.any == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Get the crawler
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.TOOL_REPO }}
+          ref: ${{ env.TOOL_REF }}
+          sparse-checkout: tools/ios-auto-crawl
+          path: autocrawl
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: autocrawl-app
+
+      - name: Select Xcode ${{ matrix.xcode }} and build the crawler
+        shell: bash
+        run: |
+          set +e
+          XCODE_APP="$(ls -d /Applications/Xcode_${{ matrix.xcode }}*.app 2>/dev/null | sort -V | tail -n 1)"
+          [ -n "$XCODE_APP" ] && sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen > /dev/null 2>&1
+          cd autocrawl/tools/ios-auto-crawl && xcodegen generate --quiet || exit 1
+          xcodebuild build-for-testing -project AutoCrawl.xcodeproj -scheme AutoCrawl \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
+            > "$RUNNER_TEMP/build.log" 2>&1
+          STATUS=$?
+          grep -E "error:|TEST BUILD" "$RUNNER_TEMP/build.log" | tail -n 40
+          exit $STATUS
+
+      - name: iOS ${{ matrix.ios }} simulator with the app
+        id: sim
+        shell: bash
+        env:
+          APP_NAME: ${{ needs.app.outputs.app_name }}
+        run: |
+          set +e
+          find_runtime() {
+            xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          major = sys.argv[1]
+          rts = [r for r in json.load(sys.stdin)['runtimes'] if r.get('platform') == 'iOS' and r.get('isAvailable') and r['version'].split('.')[0] == major]
+          rts.sort(key=lambda r: ('iPhone' not in r['identifier'].split('SimRuntime.')[-1], [int(x) for x in r['version'].split('.')]))
+          print(rts[-1]['identifier'] if rts else '')
+          " "${{ matrix.ios }}"
+          }
+          RUNTIME="$(find_runtime)"
+          if [ -z "$RUNTIME" ]; then
+            case "${{ matrix.ios }}" in 17) V=17.5 ;; 18) V=18.6 ;; 26) V=26.0 ;; *) V="" ;; esac
+            if [ -n "$V" ]; then sudo xcodebuild -downloadPlatform iOS -buildVersion "$V" 2>&1 | grep -vE "%|Preparing" | tail -n 5; fi
+            if [ -z "$(find_runtime)" ]; then
+              command -v xcodes >/dev/null || brew install xcodesorg/made/xcodes >/dev/null 2>&1
+              sudo xcodes runtimes install "iOS $V" 2>&1 | grep -v "%" | tail -n 10
+            fi
+            RUNTIME="$(find_runtime)"
+          fi
+          if [ -z "$RUNTIME" ]; then echo "::error::No iOS ${{ matrix.ios }} simulator runtime."; exit 1; fi
+          DEVICE_TYPE="$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          rt = [r for r in json.load(sys.stdin)['runtimes'] if r['identifier'] == sys.argv[1]][0]
+          phones = [d['identifier'] for d in rt.get('supportedDeviceTypes', []) if d['name'].startswith('iPhone')]
+          preferred = [x for x in phones if any(m in x for m in ('iPhone-14', 'iPhone-13', 'iPhone-15', 'iPhone-11'))]
+          print((preferred or phones)[-1])
+          " "$RUNTIME")"
+          UDID="$(xcrun simctl create "Crawl iOS ${{ matrix.ios }}" "$DEVICE_TYPE" "$RUNTIME")"
+          xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null
+          ditto -x -k app-under-test.zip "$RUNNER_TEMP/app"
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/app/$APP_NAME" || exit 1
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Using $RUNTIME on $DEVICE_TYPE ($UDID)"
+
+      - name: Crawl the app on iOS ${{ matrix.ios }}
+        env:
+          TEST_RUNNER_CRAWL_BUNDLE_ID: ${{ needs.app.outputs.bundle_id }}
+          TEST_RUNNER_CRAWL_LOGIN_USER: ${{ secrets.login_user || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          TEST_RUNNER_CRAWL_LOGIN_PASSWORD: ${{ secrets.login_password || secrets.SUKAVINA_TEST_PASSWORD }}
+          TEST_RUNNER_CRAWL_FORBIDDEN: ${{ env.FORBIDDEN }}
+          TEST_RUNNER_CRAWL_MAX_STEPS: ${{ inputs.max_steps || 250 }}
+          TEST_RUNNER_CRAWL_MAX_DEPTH: ${{ inputs.max_depth || 4 }}
+          TEST_RUNNER_CRAWL_MINUTES: ${{ inputs.minutes || 30 }}
+          EXECUTABLE: ${{ needs.app.outputs.executable }}
+        shell: bash
+        run: |
+          set +e
+          cd autocrawl/tools/ios-auto-crawl
+          run_crawl() {
+            rm -rf "$RUNNER_TEMP/crawl.xcresult"
+            xcodebuild test-without-building -project AutoCrawl.xcodeproj -scheme AutoCrawl \
+              -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
+              -destination "id=${{ steps.sim.outputs.udid }}" \
+              -resultBundlePath "$RUNNER_TEMP/crawl.xcresult" \
+              -only-testing:AutoCrawlUITests/AutoCrawlTests \
+              > "$RUNNER_TEMP/test.log" 2>&1
+          }
+          run_crawl
+          STATUS=$?
+          # The test runner itself sometimes crashes before the test starts
+          # ("crashed while preparing to run tests", run 9): try once more.
+          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
+            echo "The test runner did not start the test; trying again."
+            tail -n 5 "$RUNNER_TEMP/test.log"
+            run_crawl
+            STATUS=$?
+          fi
+          echo "xcodebuild exit status: $STATUS"
+          grep -E "CRAWL:|Test Case|error:|TEST EXECUTE|TEST SUCCEEDED|TEST FAILED" "$RUNNER_TEMP/test.log" | tail -n 400
+          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
+            echo "---- xcodebuild output (tail) ----"
+            tail -n 40 "$RUNNER_TEMP/test.log"
+          fi
+          # The app's crash reports: exception and crashed-thread frames only.
+          for f in ~/Library/Logs/DiagnosticReports/"$EXECUTABLE"[-_]*.ips; do
+            [ -e "$f" ] || continue
+            echo "==== $(basename "$f")"
+            python3 - "$f" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read()
+          body = json.loads(text.split(chr(10), 1)[1])
+          print('exception:', body.get('exception'))
+          print('termination:', body.get('termination', {}).get('indicator'))
+          images = body.get('usedImages', [])
+          thread = next((t for t in body.get('threads', []) if t.get('triggered')), None)
+          if thread:
+              for frame in thread.get('frames', [])[:30]:
+                  image = images[frame.get('imageIndex', 0)].get('name', '?') if images else '?'
+                  print('  ', image, frame.get('symbol', ''), '+', frame.get('symbolLocation', ''))
+          PY
+          done
+          if [ "${{ inputs.upload_screenshots && 'yes' || 'no' }}" = yes ]; then
+            mkdir -p "$RUNNER_TEMP/shots"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/crawl.xcresult" --output-path "$RUNNER_TEMP/shots" > /dev/null 2>&1 || true
+          fi
+          exit $STATUS
+
+      - name: Keep the screenshots
+        if: ${{ always() && inputs.upload_screenshots }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawl-ios${{ matrix.ios }}-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7

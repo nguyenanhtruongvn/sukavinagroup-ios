@@ -23,6 +23,7 @@ on:
     workflows:
       - "Test họp trực tuyến iOS 16, 17, 18, 26, 27"
       - "Ảnh đơn từ và đặt phòng iOS 16, 17, 27"
+      - "Tự dò màn hình iOS 16, 17, 18, 26, 27 (mọi app)"
     types: [completed]
   workflow_dispatch:
     inputs:
