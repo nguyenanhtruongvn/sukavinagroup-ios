@@ -146,6 +146,7 @@ final class AutoCrawlTests: XCTestCase {
     private var withinBudget: Bool { step < maxSteps && Date() < deadline }
 
     private func explore(path: [Control], depth: Int) {
+        dismissPrompts()
         let screen = signature()
         guard !exploredScreens.contains(screen) else { return }
         exploredScreens.insert(screen)
@@ -173,8 +174,12 @@ final class AutoCrawlTests: XCTestCase {
     /// tappable or the app crashed (the app is relaunched then).
     @discardableResult
     private func tap(_ control: Control, path: [Control]) -> Bool {
+        dismissPrompts()
         let element = resolve(control)
-        guard element.exists, element.isHittable else { return false }
+        guard element.exists, element.isHittable else {
+            if control.isTab { print("CRAWL: tab \(control.shown) cannot be tapped (exists: \(element.exists)); on screen: \(visibleButtons())") }
+            return false
+        }
         step += 1
         let where_ = describe(path + [control])
         print("CRAWL: step \(step) \(where_)")
@@ -377,15 +382,29 @@ final class AutoCrawlTests: XCTestCase {
         }
         let element = resolve(tab)
         if element.exists && element.isHittable { return }
+        print("CRAWL: tab bar covered, starting the app again")
         launch()
         signInIfNeeded()
+    }
+
+    private static let promptWords = ["Not Now", "Để sau", "Không phải bây giờ", "Lúc khác", "Không bây giờ"]
+
+    private func anyPrompt() -> Bool {
+        Self.promptWords.contains { app.buttons[$0].firstMatch.exists }
+    }
+
+    /// Labels of the buttons that can be tapped now (for the log).
+    private func visibleButtons() -> String {
+        app.buttons.allElementsBoundByIndex.prefix(40)
+            .filter { $0.exists && $0.isHittable && !$0.label.isEmpty }
+            .prefix(15).map(\.label).joined(separator: " · ")
     }
 
     /// iOS prompts after signing in ("Save Password?") and similar.
     private func dismissPrompts() {
         for _ in 0..<2 {
             var closed = false
-            for title in ["Not Now", "Để sau", "Không phải bây giờ", "Lúc khác"] {
+            for title in Self.promptWords {
                 let button = app.buttons[title].firstMatch
                 if button.exists && button.isHittable && safeTap(button) { pause(1.5); closed = true }
             }
@@ -433,8 +452,11 @@ final class AutoCrawlTests: XCTestCase {
             pause(3)
         }
         XCTAssertFalse(app.secureTextFields.firstMatch.exists, "Still on the sign-in form after signing in (wrong test account?).")
-        pause(3)
-        dismissPrompts()
+        // iOS may offer to save the password a few seconds later.
+        for _ in 0..<8 {
+            pause(1)
+            if anyPrompt() { dismissPrompts(); break }
+        }
         print("CRAWL: signed in")
     }
 
