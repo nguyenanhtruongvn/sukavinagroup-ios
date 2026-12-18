@@ -71,6 +71,9 @@ on:
         required: false
       login_password:
         required: false
+  # TEMPORARY while trying it on this branch (removed before merging).
+  push:
+    branches: [ci/auto-crawl]
   workflow_dispatch:
     inputs:
       ios_versions:
@@ -114,7 +117,7 @@ jobs:
       - id: plan
         shell: bash
         env:
-          VERSIONS: ${{ inputs.ios_versions || '27,26,18,17,16' }}
+          VERSIONS: ${{ github.event_name == 'push' && '27' || inputs.ios_versions || '27,26,18,17,16' }}
           RUNNER27: ${{ inputs.runner_xcode27 || 'xcode-27' }}
         run: |
           set -euo pipefail
