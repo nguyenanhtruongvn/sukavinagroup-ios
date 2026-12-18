@@ -351,13 +351,25 @@ jobs:
         run: |
           set +e
           cd autocrawl/tools/ios-auto-crawl
-          xcodebuild test-without-building -project AutoCrawl.xcodeproj -scheme AutoCrawl \
-            -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
-            -destination "id=${{ steps.sim.outputs.udid }}" \
-            -resultBundlePath "$RUNNER_TEMP/crawl.xcresult" \
-            -only-testing:AutoCrawlUITests/AutoCrawlTests \
-            > "$RUNNER_TEMP/test.log" 2>&1
+          run_crawl() {
+            rm -rf "$RUNNER_TEMP/crawl.xcresult"
+            xcodebuild test-without-building -project AutoCrawl.xcodeproj -scheme AutoCrawl \
+              -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
+              -destination "id=${{ steps.sim.outputs.udid }}" \
+              -resultBundlePath "$RUNNER_TEMP/crawl.xcresult" \
+              -only-testing:AutoCrawlUITests/AutoCrawlTests \
+              > "$RUNNER_TEMP/test.log" 2>&1
+          }
+          run_crawl
           STATUS=$?
+          # The test runner itself sometimes crashes before the test starts
+          # ("crashed while preparing to run tests", run 9): try once more.
+          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
+            echo "The test runner did not start the test; trying again."
+            tail -n 5 "$RUNNER_TEMP/test.log"
+            run_crawl
+            STATUS=$?
+          fi
           echo "xcodebuild exit status: $STATUS"
           grep -E "CRAWL:|Test Case|error:|TEST EXECUTE|TEST SUCCEEDED|TEST FAILED" "$RUNNER_TEMP/test.log" | tail -n 400
           if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
