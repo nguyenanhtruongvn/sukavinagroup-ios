@@ -429,7 +429,8 @@ final class AutoCrawlTests: XCTestCase {
     // MARK: - Launch and sign-in
 
     private func launch() {
-        app.terminate()
+        // launch() restarts a running app by itself; terminate() fails the test
+        // when XCTest has lost track of the process ("Failed to terminate", run 7).
         app.launch()
         // Wait for the first screen (a fresh simulator can be slow).
         let deadline = Date().addingTimeInterval(60)
