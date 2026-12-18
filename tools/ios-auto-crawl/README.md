@@ -9,6 +9,12 @@ Bộ công cụ tự mở app iOS trên iPhone ảo iOS 17, 18, 26, 27 (iOS 16: 
 - Không bấm công tắc, thanh trượt, ô nhập, đường link, và nút không có nhãn.
 - Mỗi app có thể thêm từ cấm riêng qua `forbidden`, ví dụ `Đặt món|Tăng ca`.
 
+## Trong "Test ios 16, 17, 18, 26, 27"
+
+Workflow `ios-ui-crash-walk.yml` chạy bộ dò này **ngay sau kịch bản có sẵn** (CrashWalkTests, nếu app có) trên cùng iPhone ảo, kể cả khi kịch bản lỗi. Mỗi đời iOS thử thêm một kiểu giao diện mà không tốn thêm thời gian: iOS 26 chạy chế độ tối, iOS 18 dùng cỡ chữ lớn nhất. Mỗi màn hình được cuộn thêm `scroll-pages` trang để tìm cả nút nằm dưới. App bị treo (không phản hồi 3 lần liên tiếp) cũng tính là lỗi. Đặt `crawl_minutes` = 0 khi chạy tay để bỏ phần dò.
+
+Chép file workflow này sang repository khác cũng được: app được tự nhận diện, kịch bản riêng là tùy chọn, tài khoản thử lấy từ secret `TEST_LOGIN_USER` / `TEST_LOGIN_PASSWORD`, từ cấm riêng đặt ở biến `CRAWL_FORBIDDEN`.
+
 ## Dùng cho một app khác
 
 1. Trong repository của app, vào **Settings → Secrets and variables → Actions** và thêm tài khoản thử: `TEST_USER`, `TEST_PASSWORD`. Bỏ qua bước này nếu app không cần đăng nhập.

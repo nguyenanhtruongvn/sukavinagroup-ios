@@ -25,6 +25,11 @@ import XCTest
 ///   CRAWL_MAX_DEPTH        screens deep from a tab (default 4)
 ///   CRAWL_MINUTES          time budget (default 30)
 ///   CRAWL_ROWS_PER_SCREEN  list rows opened per screen (default 2)
+///   CRAWL_SCROLL_PAGES     extra pages scrolled on each screen to find
+///                          controls further down (default 2)
+///
+/// Besides crashes it reports hangs: the app still running but not
+/// answering XCTest three times in a row.
 final class AutoCrawlTests: XCTestCase {
 
     // MARK: - Words never tapped
@@ -64,6 +69,10 @@ final class AutoCrawlTests: XCTestCase {
     private var maxSteps = 250
     private var maxDepth = 4
     private var rowsPerScreen = 2
+    private var scrollPages = 2
+    private var hangs: [String] = []
+    private var unanswered = 0
+    private var lastStep = "(start)"
     private var deadline = Date()
 
     private var step = 0
@@ -98,6 +107,7 @@ final class AutoCrawlTests: XCTestCase {
         maxSteps = Int(env["CRAWL_MAX_STEPS"] ?? "") ?? 250
         maxDepth = Int(env["CRAWL_MAX_DEPTH"] ?? "") ?? 4
         rowsPerScreen = Int(env["CRAWL_ROWS_PER_SCREEN"] ?? "") ?? 2
+        scrollPages = Int(env["CRAWL_SCROLL_PAGES"] ?? "") ?? 2
         deadline = Date().addingTimeInterval((Double(env["CRAWL_MINUTES"] ?? "") ?? 30) * 60)
         let extra = (env["CRAWL_FORBIDDEN"] ?? "")
             .split(whereSeparator: { $0 == "|" || $0 == "\n" })
@@ -142,11 +152,13 @@ final class AutoCrawlTests: XCTestCase {
         }
         rotateAndBackground()
 
-        print("CRAWL: done. \(step) taps, \(openedScreens) screens opened, \(exploredScreens.count) distinct screens, \(crashes.count) crash(es).")
+        print("CRAWL: done. \(step) taps, \(openedScreens) screens opened, \(exploredScreens.count) distinct screens, \(crashes.count) crash(es), \(hangs.count) hang(s).")
         if !skippedLabels.isEmpty {
             print("CRAWL: never tapped (safety words): \(skippedLabels.sorted().prefix(80).joined(separator: " · "))")
         }
         for crash in crashes { print("CRAWL: CRASH \(crash)") }
+        for hang in hangs { print("CRAWL: HANG \(hang)") }
+        XCTAssertTrue(hangs.isEmpty, "The app stopped answering \(hangs.count) time(s):\n" + hangs.joined(separator: "\n"))
         XCTAssertTrue(crashes.isEmpty, "The app crashed \(crashes.count) time(s):\n" + crashes.joined(separator: "\n"))
     }
 
@@ -157,26 +169,50 @@ final class AutoCrawlTests: XCTestCase {
     private func explore(path: [Control], depth: Int) {
         dismissPrompts()
         let screen = signature()
+        var page = screen
         currentScreen = screen
         guard !exploredScreens.contains(screen) else { return }
         exploredScreens.insert(screen)
         guard depth < maxDepth else { return }
 
-        let controls = screenControls()
-        print("CRAWL: screen \(describe(path)) – \(controls.count) control(s) to try")
-        for control in controls where withinBudget {
-            let tried = screen + "#" + control.key
-            guard !triedControls.contains(tried) else { continue }
-            triedControls.insert(tried)
-            // Still on this screen? If not (and it cannot be reached again), stop here.
-            if currentScreen != screen && !returnTo(screen, path: path) { return }
-            guard tap(control, path: path) else { continue }
-            if currentScreen != screen {
-                openedScreens += 1
-                explore(path: path + [control], depth: depth + 1)
-                if !returnTo(screen, path: path) { return }
+        // The visible part first, then a few pages further down.
+        for pageNumber in 0...max(0, scrollPages) {
+            if pageNumber > 0 {
+                guard withinBudget, scrollDown(from: page) else { return }
+                page = currentScreen
+                guard !exploredScreens.contains(page) else { return }
+                exploredScreens.insert(page)
+            }
+            let controls = screenControls()
+            let scrolled = pageNumber > 0 ? " (cuộn \(pageNumber))" : ""
+            print("CRAWL: screen \(describe(path))\(scrolled) – \(controls.count) control(s) to try")
+            for control in controls where withinBudget {
+                // Keyed by the screen's first page: a control seen on two pages is tried once.
+                let tried = screen + "#" + control.key
+                guard !triedControls.contains(tried) else { continue }
+                triedControls.insert(tried)
+                // Still on this page? If not (and it cannot be reached again), stop here.
+                if currentScreen != page && !returnTo(page, path: path) { return }
+                guard tap(control, path: path) else { continue }
+                if currentScreen != page {
+                    openedScreens += 1
+                    explore(path: path + [control], depth: depth + 1)
+                    if !returnTo(page, path: path) { return }
+                }
             }
         }
+    }
+
+    /// Drags the content up by most of a screen. False when nothing moved
+    /// (the end of the list, or nothing scrolls).
+    private func scrollDown(from page: String) -> Bool {
+        if currentScreen != page { return false }
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+        from.press(forDuration: 0.05, thenDragTo: to)
+        pause(1.2)
+        currentScreen = signature()
+        return currentScreen != page && currentScreen != "?"
     }
 
     /// Taps a control and checks the app afterwards. False when it was not
@@ -192,6 +228,7 @@ final class AutoCrawlTests: XCTestCase {
         step += 1
         let where_ = describe(path + [control])
         print("CRAWL: step \(step) \(where_)")
+        lastStep = "step \(step): \(where_)"
         guard safeTap(element) else { return false }
         pause(1.2)
         if app.state == .notRunning || app.state == .unknown {
@@ -308,7 +345,12 @@ final class AutoCrawlTests: XCTestCase {
     /// What identifies a screen: navigation titles and the first labels on it,
     /// leaving out anything with digits (clocks, counters, dates change).
     private func signature() -> String {
-        guard let root = try? app.snapshot() else { return "?" }
+        guard let root = try? app.snapshot() else {
+            noteUnanswered()
+            return "?"
+        }
+        unanswered = 0
+        let window = root.frame
         var titles: [String] = []
         var texts: [(CGFloat, String)] = []
         var overlays: [String] = []
@@ -317,7 +359,9 @@ final class AutoCrawlTests: XCTestCase {
             if type == .tabBar || type == .keyboard || type == .statusBar { return }
             if type == .navigationBar { titles.append(node.identifier) }
             if type == .alert || type == .sheet { overlays.append("\(type.rawValue)") }
+            // Only what is on screen, so a scrolled page reads as a new page.
             if type == .staticText, !node.label.isEmpty, node.label.count <= 40,
+               window.intersects(node.frame),
                node.label.rangeOfCharacter(from: .decimalDigits) == nil {
                 texts.append((node.frame.minY, node.label))
             }
@@ -326,6 +370,15 @@ final class AutoCrawlTests: XCTestCase {
         walk(root, skip: false)
         let first = texts.sorted { $0.0 < $1.0 }.prefix(8).map(\.1)
         return (titles + overlays + first).joined(separator: "|")
+    }
+
+    /// The app runs but XCTest cannot read its screen: three times in a row
+    /// means the main thread is stuck (a hang, as bad as a crash for users).
+    private func noteUnanswered() {
+        unanswered += 1
+        guard unanswered == 3, app.state == .runningForeground else { return }
+        hangs.append("after \(lastStep)")
+        print("CRAWL: !!! the app does not answer (hang) after \(lastStep)")
     }
 
     private func returnTo(_ screen: String, path: [Control]) -> Bool {

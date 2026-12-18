@@ -20,7 +20,9 @@ name: Tự dò màn hình iOS 16, 17, 18, 26, 27 (mọi app)
 # those simulators); iOS 16 gets a launch check only (no available Xcode can
 # run UI tests on an iOS 16 simulator on GitHub's runners).
 #
-# Screenshots stay inside the job unless upload_screenshots is set: this
+# The crawl itself is the composite action tools/ios-auto-crawl, shared with
+# "Test ios 16, 17, 18, 26, 27". Screenshots stay inside the job unless
+# upload_screenshots is set: this
 # repository is public and the screens show the test account's data.
 
 on:
@@ -277,21 +279,12 @@ jobs:
         with:
           name: autocrawl-app
 
-      - name: Select Xcode ${{ matrix.xcode }} and build the crawler
+      - name: Select Xcode ${{ matrix.xcode }}
         shell: bash
         run: |
-          set +e
           XCODE_APP="$(ls -d /Applications/Xcode_${{ matrix.xcode }}*.app 2>/dev/null | sort -V | tail -n 1)"
           [ -n "$XCODE_APP" ] && sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
           xcodebuild -version
-          command -v xcodegen >/dev/null || brew install xcodegen > /dev/null 2>&1
-          cd autocrawl/tools/ios-auto-crawl && xcodegen generate --quiet || exit 1
-          xcodebuild build-for-testing -project AutoCrawl.xcodeproj -scheme AutoCrawl \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
-            > "$RUNNER_TEMP/build.log" 2>&1
-          STATUS=$?
-          grep -E "error:|TEST BUILD" "$RUNNER_TEMP/build.log" | tail -n 40
-          exit $STATUS
 
       - name: iOS ${{ matrix.ios }} simulator with the app
         id: sim
@@ -331,71 +324,27 @@ jobs:
           xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null
           ditto -x -k app-under-test.zip "$RUNNER_TEMP/app"
           xcrun simctl install "$UDID" "$RUNNER_TEMP/app/$APP_NAME" || exit 1
+          # A different look per iOS version, without extra time (as in "Test ios").
+          case "${{ matrix.ios }}" in
+            26) xcrun simctl ui "$UDID" appearance dark ;;
+            18) xcrun simctl ui "$UDID" content_size extra-extra-extra-large ;;
+          esac
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "Using $RUNTIME on $DEVICE_TYPE ($UDID)"
 
       - name: Crawl the app on iOS ${{ matrix.ios }}
-        env:
-          TEST_RUNNER_CRAWL_BUNDLE_ID: ${{ needs.app.outputs.bundle_id }}
-          TEST_RUNNER_CRAWL_LOGIN_USER: ${{ secrets.login_user || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
-          TEST_RUNNER_CRAWL_LOGIN_PASSWORD: ${{ secrets.login_password || secrets.SUKAVINA_TEST_PASSWORD }}
-          TEST_RUNNER_CRAWL_FORBIDDEN: ${{ env.FORBIDDEN }}
-          TEST_RUNNER_CRAWL_MAX_STEPS: ${{ inputs.max_steps || 250 }}
-          TEST_RUNNER_CRAWL_MAX_DEPTH: ${{ inputs.max_depth || 4 }}
-          TEST_RUNNER_CRAWL_MINUTES: ${{ inputs.minutes || 30 }}
-          EXECUTABLE: ${{ needs.app.outputs.executable }}
-        shell: bash
-        run: |
-          set +e
-          cd autocrawl/tools/ios-auto-crawl
-          run_crawl() {
-            rm -rf "$RUNNER_TEMP/crawl.xcresult"
-            xcodebuild test-without-building -project AutoCrawl.xcodeproj -scheme AutoCrawl \
-              -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
-              -destination "id=${{ steps.sim.outputs.udid }}" \
-              -resultBundlePath "$RUNNER_TEMP/crawl.xcresult" \
-              -only-testing:AutoCrawlUITests/AutoCrawlTests \
-              > "$RUNNER_TEMP/test.log" 2>&1
-          }
-          run_crawl
-          STATUS=$?
-          # The test runner itself sometimes crashes before the test starts
-          # ("crashed while preparing to run tests", run 9): try once more.
-          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
-            echo "The test runner did not start the test; trying again."
-            tail -n 5 "$RUNNER_TEMP/test.log"
-            run_crawl
-            STATUS=$?
-          fi
-          echo "xcodebuild exit status: $STATUS"
-          grep -E "CRAWL:|Test Case|error:|TEST EXECUTE|TEST SUCCEEDED|TEST FAILED" "$RUNNER_TEMP/test.log" | tail -n 400
-          if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/test.log"; then
-            echo "---- xcodebuild output (tail) ----"
-            tail -n 40 "$RUNNER_TEMP/test.log"
-          fi
-          # The app's crash reports: exception and crashed-thread frames only.
-          for f in ~/Library/Logs/DiagnosticReports/"$EXECUTABLE"[-_]*.ips; do
-            [ -e "$f" ] || continue
-            echo "==== $(basename "$f")"
-            python3 - "$f" <<'PY'
-          import json, sys
-          text = open(sys.argv[1]).read()
-          body = json.loads(text.split(chr(10), 1)[1])
-          print('exception:', body.get('exception'))
-          print('termination:', body.get('termination', {}).get('indicator'))
-          images = body.get('usedImages', [])
-          thread = next((t for t in body.get('threads', []) if t.get('triggered')), None)
-          if thread:
-              for frame in thread.get('frames', [])[:30]:
-                  image = images[frame.get('imageIndex', 0)].get('name', '?') if images else '?'
-                  print('  ', image, frame.get('symbol', ''), '+', frame.get('symbolLocation', ''))
-          PY
-          done
-          if [ "${{ inputs.upload_screenshots && 'yes' || 'no' }}" = yes ]; then
-            mkdir -p "$RUNNER_TEMP/shots"
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/crawl.xcresult" --output-path "$RUNNER_TEMP/shots" > /dev/null 2>&1 || true
-          fi
-          exit $STATUS
+        uses: ./autocrawl/tools/ios-auto-crawl
+        with:
+          udid: ${{ steps.sim.outputs.udid }}
+          bundle-id: ${{ needs.app.outputs.bundle_id }}
+          executable: ${{ needs.app.outputs.executable }}
+          login-user: ${{ secrets.login_user || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          login-password: ${{ secrets.login_password || secrets.SUKAVINA_TEST_PASSWORD }}
+          forbidden: ${{ env.FORBIDDEN }}
+          max-steps: ${{ inputs.max_steps || 250 }}
+          max-depth: ${{ inputs.max_depth || 4 }}
+          minutes: ${{ inputs.minutes || 30 }}
+          screenshots-dir: ${{ inputs.upload_screenshots && format('{0}/shots', runner.temp) || '' }}
 
       - name: Keep the screenshots
         if: ${{ always() && inputs.upload_screenshots }}
