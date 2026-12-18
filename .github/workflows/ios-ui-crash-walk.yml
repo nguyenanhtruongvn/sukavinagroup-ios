@@ -15,6 +15,21 @@ run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub h
 # simulators, so there the test
 # runner comes from an older Xcode and drives that same Xcode 27 app.
 #
+# Then, on the same simulator, the app-independent crawler
+# (tools/ios-auto-crawl) explores the app on its own: every tab, the buttons
+# and first rows of each screen, a few pages down and a few screens deep,
+# with no script, so new screens are covered without new test code. It fails
+# on a crash or a hang and never taps a control that sends, saves, buys,
+# deletes or signs out. iOS 26 is crawled in dark mode and iOS 18 with the
+# largest text size, to catch layout crashes the default look hides.
+#
+# Any iOS app: copy this file into its repository. The app is detected from
+# the Xcode project; the scripted walk runs only if the project has a
+# CrashWalkTests UI test (the crawl always runs). Test account: repository
+# secrets TEST_LOGIN_USER / TEST_LOGIN_PASSWORD (or the SUKAVINA_ ones here);
+# extra labels the crawl must never tap: repository variable CRAWL_FORBIDDEN
+# (separated by |).
+#
 # This repository is public: screenshots and result bundles (they show the
 # test account's data) are not uploaded; the log names each step only.
 #
@@ -48,6 +63,11 @@ on:
         description: 'iOS 16 (launch check only)'
         type: boolean
         default: true
+      crawl_minutes:
+        description: 'Phút tự dò màn hình cho mỗi đời iOS (0 = không dò)'
+        required: false
+        type: string
+        default: '30'
       retry_of:
         description: 'Để trống (công cụ tự điền khi chạy lại vì GitHub hết máy Mac)'
         required: false
@@ -669,7 +689,19 @@ jobs:
           DETECT_IOS_APP
           bash "$RUNNER_TEMP/detect-ios-app.sh"
 
+      - name: Find the app's own walk (CrashWalkTests)
+        id: scripted
+        shell: bash
+        run: |
+          # The UI test target is the folder that holds CrashWalkTests.swift.
+          FILE="$(find "${IOS_PROJECT_DIR:-.}" -name CrashWalkTests.swift -not -path '*/Pods/*' -not -path '*/.build/*' 2>/dev/null | head -n 1)"
+          TARGET=""
+          if [ -n "$FILE" ] && grep -q "class CrashWalkTests" "$FILE"; then TARGET="$(basename "$(dirname "$FILE")")"; fi
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          if [ -n "$TARGET" ]; then echo "Scripted walk: $TARGET/CrashWalkTests"; else echo "No CrashWalkTests in this project: the crawl alone tests the app."; fi
+
       - name: Build the UI tests, then put in the Xcode 27 app
+        if: ${{ steps.scripted.outputs.target != '' }}
         shell: bash
         run: |
           set +e
@@ -690,13 +722,16 @@ jobs:
 
       - name: Check the test account secrets
         env:
-          CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
-          PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD }}
+          CODE: ${{ secrets.TEST_LOGIN_USER || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          PASSWORD: ${{ secrets.TEST_LOGIN_PASSWORD || secrets.SUKAVINA_TEST_PASSWORD }}
+          SCRIPTED: ${{ steps.scripted.outputs.target }}
         shell: bash
         run: |
           if [ -z "$CODE" ] || [ -z "$PASSWORD" ]; then
-            echo "::error::Add the repository secrets SUKAVINA_TEST_EMPLOYEE_CODE and SUKAVINA_TEST_PASSWORD (Settings > Secrets and variables > Actions)."
-            exit 1
+            MSG="Add the repository secrets TEST_LOGIN_USER and TEST_LOGIN_PASSWORD (Settings > Secrets and variables > Actions)"
+            # The scripted walk needs the account; the crawl alone can test the signed-out screens.
+            if [ -n "$SCRIPTED" ]; then echo "::error::$MSG."; exit 1; fi
+            echo "::warning::$MSG; without them only the screens before sign-in are crawled."
           fi
 
       - name: iOS ${{ matrix.ios }} simulator
@@ -741,9 +776,13 @@ jobs:
           echo "Using $RUNTIME on $DEVICE_TYPE ($UDID)"
 
       - name: Walk every screen on iOS ${{ matrix.ios }}
+        if: ${{ steps.scripted.outputs.target != '' }}
         env:
-          TEST_RUNNER_SUKAVINA_TEST_EMPLOYEE_CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
-          TEST_RUNNER_SUKAVINA_TEST_PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD }}
+          TEST_RUNNER_SUKAVINA_TEST_EMPLOYEE_CODE: ${{ secrets.SUKAVINA_TEST_EMPLOYEE_CODE || secrets.TEST_LOGIN_USER }}
+          TEST_RUNNER_SUKAVINA_TEST_PASSWORD: ${{ secrets.SUKAVINA_TEST_PASSWORD || secrets.TEST_LOGIN_PASSWORD }}
+          TEST_RUNNER_TEST_LOGIN_USER: ${{ secrets.TEST_LOGIN_USER || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          TEST_RUNNER_TEST_LOGIN_PASSWORD: ${{ secrets.TEST_LOGIN_PASSWORD || secrets.SUKAVINA_TEST_PASSWORD }}
+          WALK_TARGET: ${{ steps.scripted.outputs.target }}
         shell: bash
         run: |
           set +e
@@ -754,7 +793,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/dd" \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -resultBundlePath "$RUNNER_TEMP/walk.xcresult" \
-            -only-testing:AppUITests/CrashWalkTests \
+            "-only-testing:$WALK_TARGET/CrashWalkTests" \
             -retry-tests-on-failure -test-iterations 2 \
             > "$RUNNER_TEMP/test.log" 2>&1
           STATUS=$?
@@ -789,6 +828,50 @@ jobs:
           PY
           done
           exit $STATUS
+
+      # ---- Tự dò màn hình: runs even when the scripted walk failed ----
+      - name: Put the app on the simulator for the crawl
+        id: crawlapp
+        if: ${{ always() && steps.sim.outcome == 'success' && (inputs.crawl_minutes || '30') != '0' }}
+        shell: bash
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/crawl-app" && mkdir -p "$RUNNER_TEMP/crawl-app"
+          ditto -x -k App-xcode27-sim.zip "$RUNNER_TEMP/crawl-app"
+          # Installing over the walked app keeps its data, so the crawl starts signed in.
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/crawl-app/$IOS_APP_WRAPPER"
+          echo "executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$RUNNER_TEMP/crawl-app/$IOS_APP_WRAPPER/Info.plist")" >> "$GITHUB_OUTPUT"
+          echo "bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/crawl-app/$IOS_APP_WRAPPER/Info.plist")" >> "$GITHUB_OUTPUT"
+          # A different look per iOS version, without extra time.
+          case "${{ matrix.ios }}" in
+            26) xcrun simctl ui "$UDID" appearance dark && echo "Crawl in dark mode" ;;
+            18) xcrun simctl ui "$UDID" content_size extra-extra-extra-large && echo "Crawl with the largest text size" ;;
+          esac
+
+      - name: Get the crawler
+        if: ${{ always() && steps.crawlapp.outcome == 'success' }}
+        uses: actions/checkout@v6
+        with:
+          repository: nguyenanhtruongvn/sukavinagroup-ios
+          # This repository: the commit under test; any other app: the released crawler.
+          ref: ${{ github.repository == 'nguyenanhtruongvn/sukavinagroup-ios' && github.sha || 'main' }}
+          sparse-checkout: tools/ios-auto-crawl
+          path: .autocrawl
+
+      - name: Tự dò màn hình on iOS ${{ matrix.ios }}
+        if: ${{ always() && steps.crawlapp.outcome == 'success' }}
+        uses: ./.autocrawl/tools/ios-auto-crawl
+        with:
+          udid: ${{ steps.sim.outputs.udid }}
+          bundle-id: ${{ steps.crawlapp.outputs.bundle_id }}
+          executable: ${{ steps.crawlapp.outputs.executable }}
+          login-user: ${{ secrets.TEST_LOGIN_USER || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          login-password: ${{ secrets.TEST_LOGIN_PASSWORD || secrets.SUKAVINA_TEST_PASSWORD }}
+          minutes: ${{ inputs.crawl_minutes || '30' }}
+          # Labels of this app that look harmless but change data.
+          forbidden: ${{ vars.CRAWL_FORBIDDEN || (github.repository == 'nguyenanhtruongvn/sukavinagroup-ios' && 'Món nước|Món chay|Món thường|Tăng ca|Quét mã nhận món|Bỏ lịch|Tắt mic tất cả|Mời ra|Giao quyền đồng chủ trì|Thu hồi quyền đồng chủ trì|Yêu cầu xóa tài khoản|Ngồi cùng phòng|Chia sẻ màn hình' || '') }}
 
   # ============================================================
   # AUTO RE-RUN WHEN GITHUB HAD NO MAC (built in, no extra file)

@@ -1,0 +1,141 @@
+name: Tự dò màn hình iOS
+description: >-
+  Builds the app-independent crawler (this folder) and runs it on a booted
+  simulator that already has the app installed. Fails on a crash or a hang.
+  Used by "Test ios 16, 17, 18, 26, 27" and "Tự dò màn hình … (mọi app)".
+
+inputs:
+  udid:
+    description: Booted simulator with the app installed
+    required: true
+  bundle-id:
+    description: Bundle identifier of the app under test
+    required: true
+  executable:
+    description: CFBundleExecutable of the app (to find its crash reports)
+    required: false
+    default: ''
+  login-user:
+    required: false
+    default: ''
+  login-password:
+    required: false
+    default: ''
+  forbidden:
+    description: Extra labels never to tap, separated by |
+    required: false
+    default: ''
+  max-steps:
+    required: false
+    default: '250'
+  max-depth:
+    required: false
+    default: '4'
+  minutes:
+    required: false
+    default: '30'
+  scroll-pages:
+    required: false
+    default: '2'
+  rows-per-screen:
+    required: false
+    default: '2'
+  screenshots-dir:
+    description: Export the screenshots here (empty = keep them in the job only)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Build the crawler
+      shell: bash
+      run: |
+        set +e
+        SRC="$RUNNER_TEMP/autocrawl-src"
+        rm -rf "$SRC" && cp -R "$GITHUB_ACTION_PATH" "$SRC"
+        command -v xcodegen >/dev/null || brew install xcodegen > /dev/null 2>&1
+        (cd "$SRC" && xcodegen generate --quiet) || exit 1
+        xcodebuild build-for-testing -project "$SRC/AutoCrawl.xcodeproj" -scheme AutoCrawl \
+          -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
+          > "$RUNNER_TEMP/crawl-build.log" 2>&1
+        STATUS=$?
+        grep -E "error:|TEST BUILD" "$RUNNER_TEMP/crawl-build.log" | tail -n 40
+        exit $STATUS
+
+    - name: Crawl the app
+      shell: bash
+      env:
+        TEST_RUNNER_CRAWL_BUNDLE_ID: ${{ inputs.bundle-id }}
+        TEST_RUNNER_CRAWL_LOGIN_USER: ${{ inputs.login-user }}
+        TEST_RUNNER_CRAWL_LOGIN_PASSWORD: ${{ inputs.login-password }}
+        TEST_RUNNER_CRAWL_FORBIDDEN: ${{ inputs.forbidden }}
+        TEST_RUNNER_CRAWL_MAX_STEPS: ${{ inputs.max-steps }}
+        TEST_RUNNER_CRAWL_MAX_DEPTH: ${{ inputs.max-depth }}
+        TEST_RUNNER_CRAWL_MINUTES: ${{ inputs.minutes }}
+        TEST_RUNNER_CRAWL_SCROLL_PAGES: ${{ inputs.scroll-pages }}
+        TEST_RUNNER_CRAWL_ROWS_PER_SCREEN: ${{ inputs.rows-per-screen }}
+        EXECUTABLE: ${{ inputs.executable }}
+        UDID: ${{ inputs.udid }}
+        SHOTS: ${{ inputs.screenshots-dir }}
+      run: |
+        set +e
+        SRC="$RUNNER_TEMP/autocrawl-src"
+        run_crawl() {
+          rm -rf "$RUNNER_TEMP/crawl.xcresult"
+          xcodebuild test-without-building -project "$SRC/AutoCrawl.xcodeproj" -scheme AutoCrawl \
+            -derivedDataPath "$RUNNER_TEMP/crawl-dd" \
+            -destination "id=$UDID" \
+            -resultBundlePath "$RUNNER_TEMP/crawl.xcresult" \
+            -only-testing:AutoCrawlUITests/AutoCrawlTests \
+            > "$RUNNER_TEMP/crawl-test.log" 2>&1
+        }
+        BEFORE="$(date +%s)"
+        run_crawl
+        STATUS=$?
+        # The test runner itself sometimes crashes before the test starts
+        # ("crashed while preparing to run tests"): try once more.
+        if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/crawl-test.log"; then
+          echo "The test runner did not start the test; trying again."
+          tail -n 5 "$RUNNER_TEMP/crawl-test.log"
+          run_crawl
+          STATUS=$?
+        fi
+        echo "xcodebuild exit status: $STATUS"
+        grep -E "CRAWL:|Test Case|error:|TEST EXECUTE|TEST SUCCEEDED|TEST FAILED" "$RUNNER_TEMP/crawl-test.log" | tail -n 400
+        if [ $STATUS -ne 0 ] && ! grep -q "Test Case" "$RUNNER_TEMP/crawl-test.log"; then
+          echo "---- xcodebuild output (tail) ----"
+          tail -n 40 "$RUNNER_TEMP/crawl-test.log"
+        fi
+        # The app's crash reports written during the crawl: exception and
+        # crashed-thread frames only.
+        if [ -n "$EXECUTABLE" ]; then
+          for f in ~/Library/Logs/DiagnosticReports/"$EXECUTABLE"[-_]*.ips; do
+            [ -e "$f" ] || continue
+            [ "$(stat -f %m "$f")" -ge "$BEFORE" ] || continue
+            echo "==== $(basename "$f")"
+            python3 - "$f" <<'PY'
+        import json, sys
+        text = open(sys.argv[1]).read()
+        body = json.loads(text.split(chr(10), 1)[1])
+        print('exception:', body.get('exception'))
+        print('termination:', body.get('termination', {}).get('indicator'))
+        images = body.get('usedImages', [])
+        thread = next((t for t in body.get('threads', []) if t.get('triggered')), None)
+        if thread:
+            for frame in thread.get('frames', [])[:30]:
+                image = images[frame.get('imageIndex', 0)].get('name', '?') if images else '?'
+                print('  ', image, frame.get('symbol', ''), '+', frame.get('symbolLocation', ''))
+        PY
+          done
+        fi
+        if [ -n "$SHOTS" ]; then
+          mkdir -p "$SHOTS"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/crawl.xcresult" --output-path "$SHOTS" > /dev/null 2>&1 || true
+        fi
+        # One line in the run summary per iOS version.
+        DONE="$(grep -E '^CRAWL: done\.' "$RUNNER_TEMP/crawl-test.log" | tail -n 1)"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$DONE" ]; then
+          echo "- Tự dò màn hình: ${DONE#CRAWL: done. }" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit $STATUS
