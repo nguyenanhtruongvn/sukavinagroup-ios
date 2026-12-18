@@ -688,7 +688,9 @@ final class AutoCrawlTests: XCTestCase {
                 }
                 if let cover {
                     print("CRAWL: NOTE faint \"\(text.label.prefix(50))\" \(evidence) under a fixed bar at y \(Int(cover.minY))–\(Int(cover.maxY))")
-                    if cover.midY > text.frame.midY { stuck.append((text.label, evidence)) }
+                    // Stuck only under a bar in the lower half: text scrolled up under
+                    // a top header is always there to scroll back to.
+                    if cover.midY > window.midY, cover.midY > text.frame.midY { stuck.append((text.label, evidence)) }
                     continue
                 }
                 guard isUncovered(text) else {
