@@ -433,15 +433,23 @@ jobs:
           best = None
           for i, d in enumerate(rt.get('supportedDeviceTypes', [])):
               if not d['name'].startswith('iPhone'): continue
-              size = (9999, 9999)
-              try:
-                  p = plistlib.load(open(os.path.join(d['bundlePath'], 'Contents/Resources/profile.plist'), 'rb'))
-                  k = float(p.get('mainScreenScale') or 1)
-                  size = (round(p['mainScreenHeight'] / k), round(p['mainScreenWidth'] / k))
-              except Exception: pass
+              size = None
+              for f in ('profile.plist', 'capabilities.plist'):
+                  try: p = plistlib.load(open(os.path.join(d.get('bundlePath', ''), 'Contents/Resources', f), 'rb'))
+                  except Exception: continue
+                  p = p.get('capabilities', p).get('ScreenDimensionsCapability', p)
+                  hh = p.get('mainScreenHeight', p.get('main-screen-height'))
+                  ww = p.get('mainScreenWidth', p.get('main-screen-width'))
+                  k = float(p.get('mainScreenScale', p.get('main-screen-scale')) or 1)
+                  if hh and ww: size = (round(hh / k), round(ww / k)); break
+              if size is None:
+                  # No screen size on disk (newer Xcode): rank by the name.
+                  n = d['name']
+                  size = (667, 375) if ' SE' in n else (812, 375) if 'mini' in n else (9000 + sum(x in n for x in ('Pro', 'Plus', 'Max', 'Air')) - n.split(' (')[0].endswith('e'), 9999)
+                  print('No screen size on disk for ' + n + '; ranked by name', file=sys.stderr)
               if best is None or (size, i) < best[0]: best = ((size, i), d)
           (h, w), _ = best[0]
-          print(best[1]['identifier'] + chr(9) + best[1]['name'] + chr(9) + ('%dx%d' % (w, h) if h < 9999 else '?'))
+          print(best[1]['identifier'] + chr(9) + best[1]['name'] + chr(9) + ('%dx%d' % (w, h) if w < 8000 else '? (by name)'))
           " "$RUNTIME")"
           DEVICE_TYPE="$(echo "$PICKED" | cut -f1)"
           echo "Device: $(echo "$PICKED" | cut -f2) ($(echo "$PICKED" | cut -f3) points)"
@@ -791,15 +799,23 @@ jobs:
           best = None
           for i, d in enumerate(rt.get('supportedDeviceTypes', [])):
               if not d['name'].startswith('iPhone'): continue
-              size = (9999, 9999)
-              try:
-                  p = plistlib.load(open(os.path.join(d['bundlePath'], 'Contents/Resources/profile.plist'), 'rb'))
-                  k = float(p.get('mainScreenScale') or 1)
-                  size = (round(p['mainScreenHeight'] / k), round(p['mainScreenWidth'] / k))
-              except Exception: pass
+              size = None
+              for f in ('profile.plist', 'capabilities.plist'):
+                  try: p = plistlib.load(open(os.path.join(d.get('bundlePath', ''), 'Contents/Resources', f), 'rb'))
+                  except Exception: continue
+                  p = p.get('capabilities', p).get('ScreenDimensionsCapability', p)
+                  hh = p.get('mainScreenHeight', p.get('main-screen-height'))
+                  ww = p.get('mainScreenWidth', p.get('main-screen-width'))
+                  k = float(p.get('mainScreenScale', p.get('main-screen-scale')) or 1)
+                  if hh and ww: size = (round(hh / k), round(ww / k)); break
+              if size is None:
+                  # No screen size on disk (newer Xcode): rank by the name.
+                  n = d['name']
+                  size = (667, 375) if ' SE' in n else (812, 375) if 'mini' in n else (9000 + sum(x in n for x in ('Pro', 'Plus', 'Max', 'Air')) - n.split(' (')[0].endswith('e'), 9999)
+                  print('No screen size on disk for ' + n + '; ranked by name', file=sys.stderr)
               if best is None or (size, i) < best[0]: best = ((size, i), d)
           (h, w), _ = best[0]
-          print(best[1]['identifier'] + chr(9) + best[1]['name'] + chr(9) + ('%dx%d' % (w, h) if h < 9999 else '?'))
+          print(best[1]['identifier'] + chr(9) + best[1]['name'] + chr(9) + ('%dx%d' % (w, h) if w < 8000 else '? (by name)'))
           " "$RUNTIME")"
           DEVICE_TYPE="$(echo "$PICKED" | cut -f1)"
           UDID="$(xcrun simctl create "Walk iOS ${{ matrix.ios }}" "$DEVICE_TYPE" "$RUNTIME")"

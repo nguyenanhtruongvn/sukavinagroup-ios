@@ -559,6 +559,12 @@ final class AutoCrawlTests: XCTestCase {
         /// Child indexes from the root: how close two elements are in the tree.
         let chain: [Int]
         let inScroll: Bool
+        /// The nearest scrolling ancestor (its chain), nil when nothing scrolls.
+        /// Content scrolling under a fixed bar is normal, not text over text.
+        let scroller: [Int]?
+        /// The visible part of the scrolling ancestors: text outside it is
+        /// scrolled away under a bar, not drawn where its frame says.
+        let clip: CGRect
     }
 
     private static let scrollTypes: Set<XCUIElement.ElementType> = [
@@ -570,20 +576,24 @@ final class AutoCrawlTests: XCTestCase {
         let window = root.frame
         guard window.width > 0, window.height > 0 else { return }
         var boxes: [Box] = []
-        func walk(_ node: XCUIElementSnapshot, chain: [Int], inScroll: Bool) {
+        func walk(_ node: XCUIElementSnapshot, chain: [Int], scroller: [Int]?, clip: CGRect) {
             let type = node.elementType
             if type == .keyboard || type == .statusBar { return }
-            let scroll = inScroll || Self.scrollTypes.contains(type)
+            let scrolls = Self.scrollTypes.contains(type) && type != .tabBar
+            let scroller = Self.scrollTypes.contains(type) ? chain : scroller
+            let clip = scrolls ? clip.intersection(node.frame) : clip
+            let scroll = scroller != nil
             let label = node.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if type == .staticText || type == .button, !label.isEmpty,
                node.frame.width >= 4, node.frame.height >= 4, window.intersects(node.frame) {
-                boxes.append(Box(label: label, frame: node.frame, type: type, chain: chain, inScroll: scroll))
+                boxes.append(Box(label: label, frame: node.frame, type: type, chain: chain,
+                                 inScroll: scroll, scroller: scroller, clip: clip))
             }
             for (index, child) in node.children.enumerated() {
-                walk(child, chain: chain + [index], inScroll: scroll)
+                walk(child, chain: chain + [index], scroller: scroller, clip: clip)
             }
         }
-        walk(root, chain: [], inScroll: false)
+        walk(root, chain: [], scroller: nil, clip: window)
 
         var found: [(kind: String, label: String, note: String)] = []
         let screen = window.insetBy(dx: -2, dy: -2)
@@ -595,11 +605,17 @@ final class AutoCrawlTests: XCTestCase {
 
         // 2. Text over text. Only close relatives in the tree, so a sheet over
         //    the screen behind it does not count.
-        let texts = boxes.filter { $0.type == .staticText && screen.contains($0.frame) }
+        let texts = boxes.filter {
+            $0.type == .staticText && screen.contains($0.frame) && $0.clip.insetBy(dx: -1, dy: -1).contains($0.frame)
+        }
         for a in texts.indices {
             for b in texts.indices where b > a {
                 let one = texts[a], two = texts[b]
-                guard one.label != two.label else { continue }
+                guard one.label != two.label, one.scroller == two.scroller else { continue }
+                // A row read out as one ("Tăng ca, 8 giờ") holds its own parts.
+                let a1 = one.label.lowercased(), a2 = two.label.lowercased()
+                guard !a1.contains(a2), !a2.contains(a1) else { continue }
+                guard !one.chain.starts(with: two.chain), !two.chain.starts(with: one.chain) else { continue }
                 let overlap = one.frame.intersection(two.frame)
                 guard !overlap.isNull, overlap.width > 2, overlap.height > 2 else { continue }
                 let smaller = min(one.frame.width * one.frame.height, two.frame.width * two.frame.height)
@@ -746,8 +762,10 @@ private struct ScreenPixels {
         self.rgba = data
     }
 
-    /// WCAG contrast between the darkest and the lightest 1 % of the pixels
-    /// inside the frame: about 1 when the text has the colour of its background.
+    /// WCAG contrast between the background (the most common shade in the
+    /// frame) and the shade furthest from it that covers a few pixels: about 1
+    /// when the text has the colour of its background. Thin text in a wide
+    /// frame covers well under 1 % of it, so percentiles would miss it.
     func contrast(in frame: CGRect) -> Double {
         let x0 = max(0, Int(frame.minX * scale) + 1), x1 = min(width, Int(frame.maxX * scale) - 1)
         let y0 = max(0, Int(frame.minY * scale) + 1), y1 = min(height, Int(frame.maxY * scale) - 1)
@@ -761,19 +779,19 @@ private struct ScreenPixels {
             }
         }
         let count = (x1 - x0) * (y1 - y0)
-        func level(_ share: Double) -> Int {
-            let target = Int(Double(count) * share)
-            var seen = 0
-            for (value, number) in histogram.enumerated() {
-                seen += number
-                if seen > target { return value }
-            }
-            return 255
+        let background = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 0
+        let enough = max(3, count / 1000)
+        var text = background
+        for value in histogram.indices where histogram[value] >= enough
+            && abs(value - background) > abs(text - background) {
+            text = value
         }
         func luminance(_ value: Int) -> Double {
             let c = Double(value) / 255
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
-        return (luminance(level(0.99)) + 0.05) / (luminance(level(0.01)) + 0.05)
+        let lighter = max(luminance(text), luminance(background))
+        let darker = min(luminance(text), luminance(background))
+        return (lighter + 0.05) / (darker + 0.05)
     }
 }
