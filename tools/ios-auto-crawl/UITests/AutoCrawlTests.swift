@@ -129,7 +129,9 @@ final class AutoCrawlTests: XCTestCase {
             explore(path: [], depth: 0)
         } else {
             print("CRAWL: tabs \(tabs.map(\.shown).joined(separator: ", "))")
-            for (number, tab) in tabs.enumerated() where withinBudget {
+            for (number, tab) in tabs.enumerated() {
+                tabDeadline = .distantFuture
+                guard withinBudget else { break }
                 let share = deadline.timeIntervalSinceNow / Double(tabs.count - number)
                 tabDeadline = Date().addingTimeInterval(share)
                 backToTabs(tab)
