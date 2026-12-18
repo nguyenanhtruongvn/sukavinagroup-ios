@@ -25,6 +25,8 @@ import XCTest
 ///   CRAWL_MAX_STEPS        taps before stopping (default 250)
 ///   CRAWL_MAX_DEPTH        screens deep from a tab (default 4)
 ///   CRAWL_MINUTES          time budget (default 30)
+///   CRAWL_TABS             only these tabs, separated by | (empty = every tab);
+///                          a run that tests only what a change touches
 ///   CRAWL_ROWS_PER_SCREEN  list rows opened per screen (default 2)
 ///   CRAWL_SCROLL_PAGES     extra pages scrolled on each screen to find
 ///                          controls further down (default 2)
@@ -97,6 +99,11 @@ final class AutoCrawlTests: XCTestCase {
     /// Display problems, each reported once (kind + label).
     private var displayIssues: [String] = []
     private var displaySeen = Set<String>()
+    /// Tabs to explore (words of each label); empty = every tab.
+    private var onlyTabs: [[String]] = []
+    /// Faint text under a fixed bottom bar, by page: a real problem only if
+    /// the page cannot scroll it out from under the bar.
+    private var underBottomBar: [String: [(label: String, note: String)]] = [:]
 
     private struct Control {
         let key: String
@@ -121,6 +128,8 @@ final class AutoCrawlTests: XCTestCase {
         rowsPerScreen = Int(env["CRAWL_ROWS_PER_SCREEN"] ?? "") ?? 2
         scrollPages = Int(env["CRAWL_SCROLL_PAGES"] ?? "") ?? 2
         deadline = Date().addingTimeInterval((Double(env["CRAWL_MINUTES"] ?? "") ?? 30) * 60)
+        onlyTabs = (env["CRAWL_TABS"] ?? "").split(separator: "|")
+            .map { Self.words(String($0)) }.filter { !$0.isEmpty }
         let extra = (env["CRAWL_FORBIDDEN"] ?? "")
             .split(whereSeparator: { $0 == "|" || $0 == "\n" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -148,7 +157,17 @@ final class AutoCrawlTests: XCTestCase {
         let screenSize = XCUIApplication(bundleIdentifier: bundleID).windows.firstMatch.frame.size
         print("CRAWL: screen \(Int(screenSize.width))x\(Int(screenSize.height)) points")
 
-        let tabs = tabControls()
+        var tabs = tabControls()
+        if !onlyTabs.isEmpty {
+            let chosen = tabs.filter { tab in onlyTabs.contains { Self.words(tab.shown) == $0 } }
+            // A tab name that no longer matches must not hide the whole app.
+            if chosen.isEmpty {
+                print("CRAWL: none of the tabs \(tabs.map(\.shown)) is in CRAWL_TABS; crawling every tab")
+            } else {
+                print("CRAWL: only the tabs this change touches: \(chosen.map(\.shown).joined(separator: ", "))")
+                tabs = chosen
+            }
+        }
         if tabs.isEmpty {
             explore(path: [], depth: 0)
         } else {
@@ -193,7 +212,12 @@ final class AutoCrawlTests: XCTestCase {
         // The visible part first, then a few pages further down.
         for pageNumber in 0...max(0, scrollPages) {
             if pageNumber > 0 {
-                guard withinBudget, scrollDown(from: page) else { return }
+                guard withinBudget else { return }
+                guard scrollDown(from: page) else {
+                    // The end of the page: what is still under the bottom bar stays hidden.
+                    if currentScreen == page { reportUnderBottomBar(path, page: pageNumber - 1, key: page) }
+                    return
+                }
                 page = currentScreen
                 guard !exploredScreens.contains(page) else { return }
                 exploredScreens.insert(page)
@@ -565,6 +589,8 @@ final class AutoCrawlTests: XCTestCase {
         /// The visible part of the scrolling ancestors: text outside it is
         /// scrolled away under a bar, not drawn where its frame says.
         let clip: CGRect
+        /// Element types from the root, for the log.
+        let ancestry: [XCUIElement.ElementType]
     }
 
     private static let scrollTypes: Set<XCUIElement.ElementType> = [
@@ -576,24 +602,35 @@ final class AutoCrawlTests: XCTestCase {
         let window = root.frame
         guard window.width > 0, window.height > 0 else { return }
         var boxes: [Box] = []
-        func walk(_ node: XCUIElementSnapshot, chain: [Int], scroller: [Int]?, clip: CGRect) {
+        // Fixed bars: content scrolls under them, so text there is not judged.
+        var bars: [CGRect] = []
+        func walk(_ node: XCUIElementSnapshot, chain: [Int], scroller: [Int]?, clip: CGRect,
+                  ancestry: [XCUIElement.ElementType]) {
             let type = node.elementType
             if type == .keyboard || type == .statusBar { return }
-            let scrolls = Self.scrollTypes.contains(type) && type != .tabBar
+            let frame = node.frame
+            let hasFrame = frame.width > 0 && frame.height > 0
+            if [.navigationBar, .toolbar, .tabBar].contains(type), hasFrame { bars.append(frame) }
             let scroller = Self.scrollTypes.contains(type) ? chain : scroller
-            let clip = scrolls ? clip.intersection(node.frame) : clip
-            let scroll = scroller != nil
+            // A scroll view and a list cell show only what is inside them: the
+            // pages of a paged view beside the visible one report frames on
+            // screen but are not drawn there.
+            let clips = (Self.scrollTypes.contains(type) && type != .tabBar) || type == .cell
+            let clip = clips && hasFrame ? clip.intersection(frame) : clip
             let label = node.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if type == .staticText || type == .button, !label.isEmpty,
-               node.frame.width >= 4, node.frame.height >= 4, window.intersects(node.frame) {
-                boxes.append(Box(label: label, frame: node.frame, type: type, chain: chain,
-                                 inScroll: scroll, scroller: scroller, clip: clip))
+               frame.width >= 4, frame.height >= 4, window.intersects(frame) {
+                boxes.append(Box(label: label, frame: frame, type: type, chain: chain,
+                                 inScroll: scroller != nil, scroller: scroller, clip: clip,
+                                 ancestry: ancestry))
             }
             for (index, child) in node.children.enumerated() {
-                walk(child, chain: chain + [index], scroller: scroller, clip: clip)
+                walk(child, chain: chain + [index], scroller: scroller, clip: clip, ancestry: ancestry + [type])
             }
         }
-        walk(root, chain: [], scroller: nil, clip: window)
+        walk(root, chain: [], scroller: nil, clip: window, ancestry: [])
+        // Buttons and text outside every scroll view float over scrolled content.
+        let floating = boxes.filter { !$0.inScroll && $0.frame.height < window.height / 3 }.map(\.frame)
 
         var found: [(kind: String, label: String, note: String)] = []
         let screen = window.insetBy(dx: -2, dy: -2)
@@ -605,9 +642,10 @@ final class AutoCrawlTests: XCTestCase {
 
         // 2. Text over text. Only close relatives in the tree, so a sheet over
         //    the screen behind it does not count.
-        let texts = boxes.filter {
-            $0.type == .staticText && screen.contains($0.frame) && $0.clip.insetBy(dx: -1, dy: -1).contains($0.frame)
+        let shown = boxes.filter {
+            screen.contains($0.frame) && $0.clip.insetBy(dx: -1, dy: -1).contains($0.frame)
         }
+        let texts = shown.filter { $0.type == .staticText }
         for a in texts.indices {
             for b in texts.indices where b > a {
                 let one = texts[a], two = texts[b]
@@ -626,12 +664,40 @@ final class AutoCrawlTests: XCTestCase {
             }
         }
 
-        // 3. Text that can hardly be read against what is behind it.
+        // 3. Text that can hardly be read against what is behind it, and
+        // 4. text cut short with "…" (XCTest reads the whole text, so only
+        //    the pixels show it: three dots at the end of the last line).
+        var stuck: [(label: String, note: String)] = []
+        defer { underBottomBar[currentScreen] = stuck }
         if let pixels = ScreenPixels(XCUIScreen.main.screenshot().image, points: window.size) {
             for text in texts where text.label.count >= 2 && text.frame.width >= 8 && text.frame.height >= 8 {
-                let ratio = pixels.contrast(in: text.frame)
-                if ratio < 1.3, isUncovered(text) {
-                    found.append(("chữ khó đọc", text.label, String(format: "(tương phản %.2f:1)", ratio)))
+                let shade = pixels.contrast(in: text.frame)
+                guard shade.ratio < 1.3 else { continue }
+                let evidence = String(format: "(tương phản %.2f:1, nền %d, chữ %d)", shade.ratio, shade.background, shade.text)
+                // Scrolled under a fixed bar (or the soft edge iOS 26 draws above
+                // and below one): fine while the page can scroll it out.
+                let cover = (bars + floating).first { bar in
+                    text.inScroll && bar.insetBy(dx: 0, dy: -24).intersects(text.frame)
+                        && !bar.contains(text.frame)
+                }
+                if let cover {
+                    print("CRAWL: NOTE faint \"\(text.label.prefix(50))\" \(evidence) under a fixed bar at y \(Int(cover.minY))–\(Int(cover.maxY))")
+                    if cover.midY > text.frame.midY { stuck.append((text.label, evidence)) }
+                    continue
+                }
+                guard isUncovered(text) else {
+                    print("CRAWL: NOTE faint \"\(text.label.prefix(50))\" \(evidence) is covered (not hittable)")
+                    continue
+                }
+                print("CRAWL: NOTE faint \"\(text.label.prefix(50))\" at \(Self.rect(text.frame)) in \(Self.names(text.ancestry))")
+                found.append(("chữ khó đọc", text.label, evidence))
+            }
+            for box in shown where box.frame.width >= 24 && box.frame.height >= 8 {
+                let label = box.label
+                guard !label.hasSuffix("…"), !label.hasSuffix("..."), label.count >= 3 else { continue }
+                if pixels.endsWithEllipsis(in: box.frame), isUncovered(box) {
+                    print("CRAWL: NOTE cut \"\(label.prefix(50))\" at \(Self.rect(box.frame)) in \(Self.names(box.ancestry))")
+                    found.append(("chữ bị rút gọn thành …", label, ""))
                 }
             }
         }
@@ -652,9 +718,38 @@ final class AutoCrawlTests: XCTestCase {
         if any { keepScreenshot("display \(where_)") }
     }
 
+    /// Faint text still under the bottom bar when the page cannot scroll further.
+    private func reportUnderBottomBar(_ path: [Control], page: Int, key: String) {
+        let where_ = describe(path) + (page > 0 ? " (cuộn \(page))" : "")
+        for item in underBottomBar[key] ?? [] {
+            let key = "under|" + item.label
+            guard !displaySeen.contains(key) else { continue }
+            displaySeen.insert(key)
+            let line = "bị thanh dưới che, không cuộn ra được: \"\(item.label.prefix(70))\" \(item.note) – \(where_)"
+            displayIssues.append(line)
+            print("CRAWL: DISPLAY \(line)")
+        }
+    }
+
+    static func rect(_ frame: CGRect) -> String {
+        "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))"
+    }
+
+    /// The element types above an element, for the log ("window › other › cell").
+    static func names(_ types: [XCUIElement.ElementType]) -> String {
+        let known: [XCUIElement.ElementType: String] = [
+            .application: "app", .window: "window", .other: "other", .cell: "cell",
+            .collectionView: "collectionView", .scrollView: "scrollView", .table: "table",
+            .navigationBar: "navigationBar", .toolbar: "toolbar", .tabBar: "tabBar",
+            .button: "button", .staticText: "staticText", .sheet: "sheet", .alert: "alert",
+            .textField: "textField", .textView: "textView", .image: "image", .group: "group",
+        ]
+        return types.suffix(8).map { known[$0] ?? "#\($0.rawValue)" }.joined(separator: " › ")
+    }
+
     /// The text is on top (not under a sheet or another view): XCTest can hit it.
     private func isUncovered(_ box: Box) -> Bool {
-        let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", box.label))
+        let matches = app.descendants(matching: box.type).matching(NSPredicate(format: "label == %@", box.label))
         for element in matches.allElementsBoundByIndex.prefix(6) {
             let frame = element.frame
             if abs(frame.minX - box.frame.minX) < 1, abs(frame.minY - box.frame.minY) < 1 {
@@ -766,17 +861,15 @@ private struct ScreenPixels {
     /// frame) and the shade furthest from it that covers a few pixels: about 1
     /// when the text has the colour of its background. Thin text in a wide
     /// frame covers well under 1 % of it, so percentiles would miss it.
-    func contrast(in frame: CGRect) -> Double {
+    struct Shade { let ratio: Double; let background: Int; let text: Int }
+
+    func contrast(in frame: CGRect) -> Shade {
         let x0 = max(0, Int(frame.minX * scale) + 1), x1 = min(width, Int(frame.maxX * scale) - 1)
         let y0 = max(0, Int(frame.minY * scale) + 1), y1 = min(height, Int(frame.maxY * scale) - 1)
-        guard x1 > x0, y1 > y0 else { return 99 }
+        guard x1 > x0, y1 > y0 else { return Shade(ratio: 99, background: 0, text: 0) }
         var histogram = [Int](repeating: 0, count: 256)
         for y in y0..<y1 {
-            var i = (y * width + x0) * 4
-            for _ in x0..<x1 {
-                histogram[(Int(rgba[i]) * 54 + Int(rgba[i + 1]) * 183 + Int(rgba[i + 2]) * 19) >> 8] += 1
-                i += 4
-            }
+            for x in x0..<x1 { histogram[luma(x, y)] += 1 }
         }
         let count = (x1 - x0) * (y1 - y0)
         let background = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 0
@@ -792,6 +885,69 @@ private struct ScreenPixels {
         }
         let lighter = max(luminance(text), luminance(background))
         let darker = min(luminance(text), luminance(background))
-        return (lighter + 0.05) / (darker + 0.05)
+        return Shade(ratio: (lighter + 0.05) / (darker + 0.05), background: background, text: text)
+    }
+
+    func luma(_ x: Int, _ y: Int) -> Int {
+        let i = (y * width + x) * 4
+        return (Int(rgba[i]) * 54 + Int(rgba[i + 1]) * 183 + Int(rgba[i + 2]) * 19) >> 8
+    }
+
+    /// True when the last line of the text inside the frame ends in "…":
+    /// three small, equal, evenly spaced dots on the baseline, after letters.
+    func endsWithEllipsis(in frame: CGRect) -> Bool {
+        let x0 = max(0, Int(frame.minX * scale)), x1 = min(width, Int(frame.maxX * scale))
+        let y0 = max(0, Int(frame.minY * scale)), y1 = min(height, Int(frame.maxY * scale))
+        guard x1 - x0 > 12, y1 - y0 > 8 else { return false }
+        let shade = contrast(in: frame)
+        let threshold = max(24, abs(shade.text - shade.background) / 2)
+        guard abs(shade.text - shade.background) >= 24 else { return false }
+        let w = x1 - x0, h = y1 - y0
+        var ink = [Bool](repeating: false, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w where abs(luma(x0 + x, y0 + y) - shade.background) >= threshold {
+                ink[y * w + x] = true
+            }
+        }
+        // The last line: the lowest run of rows that hold ink.
+        var bottom = h - 1
+        while bottom >= 0, !(0..<w).contains(where: { ink[bottom * w + $0] }) { bottom -= 1 }
+        guard bottom > 0 else { return false }
+        var top = bottom
+        while top > 0, (0..<w).contains(where: { ink[(top - 1) * w + $0] }) { top -= 1 }
+        let line = bottom - top + 1
+        guard line >= 6 else { return false }
+        // Blobs: runs of columns with ink in that line, with their ink rows.
+        var blobs: [(x0: Int, x1: Int, top: Int, bottom: Int)] = []
+        var x = 0
+        while x < w {
+            var low = Int.max, high = Int.min
+            for y in top...bottom where ink[y * w + x] { low = min(low, y); high = max(high, y) }
+            if low == Int.max { x += 1; continue }
+            var end = x, blobLow = low, blobHigh = high
+            while end + 1 < w {
+                var l = Int.max, hgh = Int.min
+                for y in top...bottom where ink[y * w + end + 1] { l = min(l, y); hgh = max(hgh, y) }
+                if l == Int.max { break }
+                end += 1; blobLow = min(blobLow, l); blobHigh = max(blobHigh, hgh)
+            }
+            blobs.append((x, end, blobLow, blobHigh))
+            x = end + 1
+        }
+        guard blobs.count >= 4 else { return false }
+        let dots = Array(blobs.suffix(3)), before = blobs[blobs.count - 4]
+        let size = Double(line)
+        for dot in dots {
+            let dw = dot.x1 - dot.x0 + 1, dh = dot.bottom - dot.top + 1
+            guard Double(dw) <= max(3, size * 0.3), Double(dh) <= max(3, size * 0.3),
+                  abs(dw - dh) <= max(2, dw / 2),
+                  Double(dot.top - top) >= size * 0.4 else { return false }
+        }
+        let tops = dots.map(\.top), widths = dots.map { $0.x1 - $0.x0 + 1 }
+        guard tops.max()! - tops.min()! <= 2, widths.max()! <= widths.min()! * 2 + 1 else { return false }
+        let gap1 = dots[1].x0 - dots[0].x1, gap2 = dots[2].x0 - dots[1].x1
+        guard gap1 >= 1, gap2 >= 1, abs(gap1 - gap2) <= 2, gap1 <= widths.max()! * 3 + 2 else { return false }
+        // A letter, not another dot, comes before them.
+        return before.bottom - before.top + 1 > (dots[0].bottom - dots[0].top + 1) * 2
     }
 }
