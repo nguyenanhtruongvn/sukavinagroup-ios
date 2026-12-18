@@ -281,9 +281,11 @@ final class AutoCrawlTests: XCTestCase {
 
     private func resolve(_ control: Control) -> XCUIElement {
         if control.isTab {
-            return app.tabBars.buttons
-                .matching(NSPredicate(format: "identifier == %@ AND label == %@", control.identifier, control.label))
-                .element(boundBy: control.index)
+            // By name only: on iOS 26/27 the tab bar's identifiers and even its
+            // element type can change after a relaunch.
+            let inBar = app.tabBars.buttons.matching(NSPredicate(format: "label == %@", control.label)).firstMatch
+            if inBar.exists { return inBar }
+            return app.buttons.matching(NSPredicate(format: "label == %@", control.label)).firstMatch
         }
         return app.descendants(matching: control.type)
             .matching(NSPredicate(format: "identifier == %@ AND label == %@", control.identifier, control.label))
