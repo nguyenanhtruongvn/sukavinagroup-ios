@@ -385,7 +385,13 @@ class SourceMap:
                             break
                 elif re.search(r'\bTab\s*\(\s*""', text):
                     # SwiftUI (iOS 18): Tab("Title", systemImage: …) { SomeView() }
-                    add(next(iter(by_line.get(number, [])), ''), self._types_in(' '.join(lines[i:i + 6])), owner)
+                    span, depth = [], 0
+                    for line in lines[i:i + 12]:
+                        span.append(line)
+                        depth += line.count('{') - line.count('}')
+                        if '{' in ''.join(span) and depth <= 0:
+                            break
+                    add(next(iter(by_line.get(number, [])), ''), self._types_in(' '.join(span)), owner)
                 elif re.search(r'UITabBarItem\(\s*title:\s*""', text) or (
                         helpers and re.search(r'\b(%s)\s*\(\s*title:\s*""' % '|'.join(map(re.escape, helpers)), text)):
                     # UIKit: a tab page with a title and the screen it shows.
@@ -395,13 +401,16 @@ class SourceMap:
                         if re.search(r'\btitle:\s*""', line):
                             break
                         span.append(line)
-                    roots = self._types_in(' '.join(span))
                     receiver = re.match(r'\s*(\w+)\.tabBarItem\s*=', text)
                     if receiver:
+                        # vc.tabBarItem = UITabBarItem(title: …): the screen is what vc was made from.
+                        roots = []
                         for line in reversed(lines[max(0, i - 15):i]):
                             if re.search(r'\b(?:let|var)\s+%s\b' % receiver.group(1), line):
-                                roots += self._types_in(line)
+                                roots = self._types_in(line)
                                 break
+                    else:
+                        roots = self._types_in(' '.join(span))
                     add(title, roots, owner)
         return {title: sorted(roots) for title, roots in tabs.items()}
 
