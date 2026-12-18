@@ -28,6 +28,14 @@ jobs:
   build-unsigned-ipa:
     runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      # Optional overrides (repository variables). Empty = detected from the Xcode project.
+      IOS_OVERRIDE_PROJECT: ${{ vars.IOS_PROJECT }}
+      IOS_OVERRIDE_SCHEME: ${{ vars.IOS_SCHEME }}
+      IOS_OVERRIDE_BUNDLE_ID: ${{ vars.IOS_APP_BUNDLE_ID }}
+      IOS_OVERRIDE_IPA_NAME: ${{ vars.IOS_IPA_NAME }}
+      # SideStore source repo: vars.SIDESTORE_REPO, else the Sukavina one for this repo, else <this repo>-sidestore.
+      SIDESTORE_REPO: ${{ vars.SIDESTORE_REPO || (github.repository == 'nguyenanhtruongvn/sukavinagroup-ios' && 'nguyenanhtruongvn/sukavina-sidestore') || format('{0}-sidestore', github.repository) }}
 
     steps:
       # ============================================================
@@ -47,7 +55,7 @@ jobs:
           set -euo pipefail
 
           echo "======================================"
-          echo "Sukavina iOS build"
+          echo "iOS build"
           echo "MARKETING_VERSION=$MARKETING_VERSION_INPUT"
           echo "CURRENT_PROJECT_VERSION=$CURRENT_PROJECT_VERSION_INPUT"
           echo "======================================"
@@ -101,6 +109,12 @@ jobs:
           test "${XCODE_MAJOR:-0}" -ge 27
 
       # ============================================================
+      # 3b. DETECT THE APP (project, scheme, bundle ID, extensions)
+      # ============================================================
+      - name: Detect the iOS app
+        run: bash .github/scripts/detect-ios-app.sh
+
+      # ============================================================
       # 4. BUILD WITHOUT APPLE CODE SIGNING
       # ============================================================
       - name: Build iOS app without code signing
@@ -110,13 +124,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Building Sukavina:"
+          echo "Building $IOS_APP_NAME ($IOS_SCHEME):"
           echo "Version : $MARKETING_VERSION_INPUT"
           echo "Build   : $CURRENT_PROJECT_VERSION_INPUT"
 
           xcodebuild \
-            -project apps/ios/App/App.xcodeproj \
-            -scheme App \
+            "$IOS_CONTAINER_FLAG" "$IOS_CONTAINER" \
+            -scheme "$IOS_SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -138,8 +152,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP_PATH='build/DerivedData/Build/Products/Release-iphoneos/App.app'
-          WIDGET_PATH="$APP_PATH/PlugIns/AttendanceWidget.appex"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/$IOS_APP_WRAPPER"
 
           test -d "$APP_PATH"
           test -f "$APP_PATH/Info.plist"
@@ -187,45 +200,36 @@ jobs:
             exit 1
           fi
 
-          if [ "$APP_BUNDLE_ID" != 'net.sukavinagroup.user' ]; then
+          if [ "$APP_BUNDLE_ID" != "$IOS_APP_BUNDLE_ID" ]; then
             echo "ERROR: Unexpected application bundle ID." >&2
-            echo "Expected: net.sukavinagroup.user" >&2
+            echo "Expected: $IOS_APP_BUNDLE_ID" >&2
             echo "Built:    $APP_BUNDLE_ID" >&2
             exit 1
           fi
 
-          # Kiểm tra widget nếu có
-          if [ -d "$WIDGET_PATH" ]; then
-            WIDGET_VERSION=$(
-              /usr/libexec/PlistBuddy \
-                -c 'Print :CFBundleShortVersionString' \
-                "$WIDGET_PATH/Info.plist"
-            )
-
-            WIDGET_BUILD=$(
-              /usr/libexec/PlistBuddy \
-                -c 'Print :CFBundleVersion' \
-                "$WIDGET_PATH/Info.plist"
-            )
-
-            echo "Widget version: $WIDGET_VERSION"
-            echo "Widget build  : $WIDGET_BUILD"
-
-            if [ "$WIDGET_VERSION" != "$APP_VERSION" ]; then
-              echo "ERROR: Widget MARKETING_VERSION does not match app." >&2
+          # Every app extension (widget, screen sharing, ...) must carry the app's version and build.
+          for EXT_PATH in "$APP_PATH"/PlugIns/*.appex; do
+            [ -d "$EXT_PATH" ] || continue
+            EXT_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$EXT_PATH/Info.plist")
+            EXT_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$EXT_PATH/Info.plist")
+            echo "$(basename "$EXT_PATH"): version $EXT_VERSION, build $EXT_BUILD"
+            if [ "$EXT_VERSION" != "$APP_VERSION" ]; then
+              echo "ERROR: $(basename "$EXT_PATH") MARKETING_VERSION does not match app." >&2
               exit 1
             fi
-
-            if [ "$WIDGET_BUILD" != "$APP_BUILD" ]; then
-              echo "ERROR: Widget CURRENT_PROJECT_VERSION does not match app." >&2
+            if [ "$EXT_BUILD" != "$APP_BUILD" ]; then
+              echo "ERROR: $(basename "$EXT_PATH") CURRENT_PROJECT_VERSION does not match app." >&2
               exit 1
             fi
-          fi
+          done
+
+          MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" 2>/dev/null || echo "16.0")
 
           {
             echo "APP_VERSION=$APP_VERSION"
             echo "APP_BUILD=$APP_BUILD"
             echo "APP_BUNDLE_ID=$APP_BUNDLE_ID"
+            echo "MIN_OS=$MIN_OS"
           } >> "$GITHUB_ENV"
 
       # ============================================================
@@ -235,85 +239,59 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP_PATH='build/DerivedData/Build/Products/Release-iphoneos/App.app'
-          WIDGET_PATH="$APP_PATH/PlugIns/AttendanceWidget.appex"
-
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/$IOS_APP_WRAPPER"
           test -d "$APP_PATH"
-          test -d "$WIDGET_PATH"
 
-          test -f "$APP_PATH/PrivacyInfo.xcprivacy"
-          test -f "$WIDGET_PATH/PrivacyInfo.xcprivacy"
+          # Privacy manifests: checked wherever they exist.
+          for P in "$APP_PATH/PrivacyInfo.xcprivacy" "$APP_PATH"/PlugIns/*.appex/PrivacyInfo.xcprivacy; do
+            [ -f "$P" ] && plutil -lint "$P"
+          done
+          [ -f "$APP_PATH/PrivacyInfo.xcprivacy" ] || echo "::warning::The app has no PrivacyInfo.xcprivacy."
 
-          plutil -lint "$APP_PATH/PrivacyInfo.xcprivacy"
-          plutil -lint "$WIDGET_PATH/PrivacyInfo.xcprivacy"
+          # The app's App Group comes from its entitlements (no fixed name).
+          APP_GROUP=""
+          if [ -n "$IOS_APP_ENTITLEMENTS" ]; then
+            APP_GROUP=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' "$IOS_APP_ENTITLEMENTS" 2>/dev/null || true)
+          fi
+          echo "App Group: ${APP_GROUP:-none}"
 
-          APP_GROUP=$(
-            /usr/libexec/PlistBuddy \
-              -c 'Print :ALTAppGroups:0' \
-              "$APP_PATH/Info.plist"
-          )
-
-          WIDGET_GROUP=$(
-            /usr/libexec/PlistBuddy \
-              -c 'Print :ALTAppGroups:0' \
-              "$WIDGET_PATH/Info.plist"
-          )
-
-          echo "App Group: $APP_GROUP"
-          echo "Widget Group: $WIDGET_GROUP"
-
-          test "$APP_GROUP" = 'group.net.sukavinagroup.user'
-          test "$WIDGET_GROUP" = "$APP_GROUP"
+          # SideStore reads App Groups from ALTAppGroups: when present it must match the entitlements.
+          check_alt_group() {   # $1 = bundle path
+            local g
+            g=$(/usr/libexec/PlistBuddy -c 'Print :ALTAppGroups:0' "$1/Info.plist" 2>/dev/null || true)
+            if [ -n "$g" ] && [ -n "$APP_GROUP" ] && [ "$g" != "$APP_GROUP" ]; then
+              echo "ERROR: ALTAppGroups of $(basename "$1") is $g, expected $APP_GROUP." >&2
+              exit 1
+            fi
+          }
+          check_alt_group "$APP_PATH"
 
           # SideStore discovers App Groups from the existing signatures
           # before replacing them with the device's personal
-          # development certificate.
+          # development certificate. Sign extensions first, then the app.
+          sign_with() {   # $1 = bundle, $2 = entitlements file or ''
+            if [ -n "$2" ]; then
+              /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements "$2" "$1"
+            else
+              /usr/bin/codesign --force --sign - --timestamp=none "$1"
+            fi
+          }
+          while IFS='|' read -r EXT_PRODUCT EXT_BUNDLE EXT_ENT; do
+            [ -n "$EXT_PRODUCT" ] || continue
+            EXT_PATH="$APP_PATH/PlugIns/$EXT_PRODUCT"
+            [ -d "$EXT_PATH" ] || { echo "Extension $EXT_PRODUCT is not embedded; skipping."; continue; }
+            check_alt_group "$EXT_PATH"
+            echo "Signing $EXT_PRODUCT ($EXT_BUNDLE) with ${EXT_ENT:-no entitlements}"
+            sign_with "$EXT_PATH" "$EXT_ENT"
+          done <<< "$IOS_EXTENSIONS"
+          sign_with "$APP_PATH" "$IOS_APP_ENTITLEMENTS"
 
-          /usr/bin/codesign \
-            --force \
-            --sign - \
-            --timestamp=none \
-            --generate-entitlement-der \
-            --entitlements \
-              apps/ios/App/AttendanceWidget/AttendanceWidget.entitlements \
-            "$WIDGET_PATH"
+          /usr/bin/codesign --verify --deep --strict "$APP_PATH"
 
-          /usr/bin/codesign \
-            --force \
-            --sign - \
-            --timestamp=none \
-            --generate-entitlement-der \
-            --entitlements \
-              apps/ios/App/App/App.entitlements \
-            "$APP_PATH"
-
-          /usr/bin/codesign \
-            --verify \
-            --deep \
-            --strict \
-            "$APP_PATH"
-
-          /usr/bin/codesign \
-            -d \
-            --entitlements :- \
-            "$APP_PATH" \
-            > build/app-entitlements.plist \
-            2>/dev/null
-
-          /usr/bin/codesign \
-            -d \
-            --entitlements :- \
-            "$WIDGET_PATH" \
-            > build/widget-entitlements.plist \
-            2>/dev/null
-
-          /usr/bin/grep \
-            -q 'group.net.sukavinagroup.user' \
-            build/app-entitlements.plist
-
-          /usr/bin/grep \
-            -q 'group.net.sukavinagroup.user' \
-            build/widget-entitlements.plist
+          if [ -n "$APP_GROUP" ]; then
+            /usr/bin/codesign -d --entitlements :- "$APP_PATH" > build/app-entitlements.plist 2>/dev/null
+            /usr/bin/grep -q "$APP_GROUP" build/app-entitlements.plist
+          fi
 
       # ============================================================
       # 7. PACKAGE IPA
@@ -322,7 +300,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP_PATH='build/DerivedData/Build/Products/Release-iphoneos/App.app'
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/$IOS_APP_WRAPPER"
 
           test -d "$APP_PATH"
 
@@ -331,19 +309,19 @@ jobs:
 
           cp -R \
             "$APP_PATH" \
-            build/Payload/Sukavina.app
+            "build/Payload/${IOS_IPA_NAME}.app"
 
           cd build
 
           /usr/bin/zip \
             -qry \
-            Sukavina.ipa \
+            "${IOS_IPA_NAME}.ipa" \
             Payload
 
           shasum \
             -a 256 \
-            Sukavina.ipa \
-            > Sukavina.ipa.sha256
+            "${IOS_IPA_NAME}.ipa" \
+            > "${IOS_IPA_NAME}.ipa.sha256"
 
           echo "======================================"
           echo "IPA generated successfully"
@@ -351,8 +329,8 @@ jobs:
           echo "Build   : $APP_BUILD"
           echo "======================================"
 
-          ls -lh Sukavina.ipa
-          cat Sukavina.ipa.sha256
+          ls -lh "${IOS_IPA_NAME}.ipa"
+          cat "${IOS_IPA_NAME}.ipa.sha256"
 
       # ============================================================
       # 8. UPLOAD GITHUB ACTIONS ARTIFACT
@@ -360,10 +338,10 @@ jobs:
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Sukavina-${{ inputs.marketing_version }}-${{ inputs.current_project_version }}
+          name: ${{ env.IOS_IPA_NAME }}-${{ inputs.marketing_version }}-${{ inputs.current_project_version }}
           path: |
-            build/Sukavina.ipa
-            build/Sukavina.ipa.sha256
+            build/${{ env.IOS_IPA_NAME }}.ipa
+            build/${{ env.IOS_IPA_NAME }}.ipa.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -389,7 +367,7 @@ jobs:
         if: ${{ inputs.publish_to_sidestore }}
         uses: actions/checkout@v6
         with:
-          repository: nguyenanhtruongvn/sukavina-sidestore
+          repository: ${{ env.SIDESTORE_REPO }}
           token: ${{ secrets.SIDESTORE_REPO_TOKEN }}
           path: sidestore-source
 
@@ -400,7 +378,6 @@ jobs:
         if: ${{ inputs.publish_to_sidestore }}
         env:
           GH_TOKEN: ${{ secrets.SIDESTORE_REPO_TOKEN }}
-          SIDESTORE_REPO: nguyenanhtruongvn/sukavina-sidestore
         run: |
           set -euo pipefail
 
@@ -411,9 +388,9 @@ jobs:
 
           TAG="v${APP_VERSION}"
 
-          IPA_PATH="$GITHUB_WORKSPACE/build/Sukavina.ipa"
+          IPA_PATH="$GITHUB_WORKSPACE/build/${IOS_IPA_NAME}.ipa"
 
-          DOWNLOAD_URL="https://github.com/${SIDESTORE_REPO}/releases/download/${TAG}/Sukavina.ipa"
+          DOWNLOAD_URL="https://github.com/${SIDESTORE_REPO}/releases/download/${TAG}/${IOS_IPA_NAME}.ipa"
 
           echo "======================================"
           echo "Publishing SideStore release"
@@ -471,8 +448,8 @@ jobs:
                 # retryable and idempotent step below.
                 if gh release create "$TAG" \
                   --repo "$SIDESTORE_REPO" \
-                  --title "Sukavina $APP_VERSION" \
-                  --notes "Sukavina $APP_VERSION, build $APP_BUILD."; then
+                  --title "$IOS_APP_NAME $APP_VERSION" \
+                  --notes "$IOS_APP_NAME $APP_VERSION, build $APP_BUILD."; then
                   return 0
                 fi
                 # A timeout after creation can still mean that the release
@@ -500,13 +477,13 @@ jobs:
 
           github_retry gh release edit "$TAG" \
             --repo "$SIDESTORE_REPO" \
-            --title "Sukavina $APP_VERSION" \
-            --notes "Sukavina $APP_VERSION, build $APP_BUILD."
+            --title "$IOS_APP_NAME $APP_VERSION" \
+            --notes "$IOS_APP_NAME $APP_VERSION, build $APP_BUILD."
 
           release_assets="$(github_retry gh release view "$TAG" \
             --repo "$SIDESTORE_REPO" --json assets --jq '.assets[].name')"
-          if ! grep -Fxq 'Sukavina.ipa' <<< "$release_assets"; then
-            echo "ERROR: SideStore release does not contain Sukavina.ipa." >&2
+          if ! grep -Fxq "${IOS_IPA_NAME}.ipa" <<< "$release_assets"; then
+            echo "ERROR: SideStore release does not contain ${IOS_IPA_NAME}.ipa." >&2
             exit 1
           fi
           echo "Verified SideStore release $TAG and its IPA asset."
@@ -514,9 +491,21 @@ jobs:
           # --------------------------------------------------------
           # Copy app icon
           # --------------------------------------------------------
-          cp \
-            "$GITHUB_WORKSPACE/apps/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png" \
-            sidestore-source/icon.png
+          # App icon: the largest PNG of the AppIcon set in the project.
+          ICON="$(python3 - "$GITHUB_WORKSPACE/$IOS_PROJECT_DIR" <<'PYICON'
+          import os, sys
+          best = None
+          for root, dirs, files in os.walk(sys.argv[1]):
+              if "AppIcon" in root and root.endswith(".appiconset"):
+                  for f in files:
+                      if f.lower().endswith(".png"):
+                          p = os.path.join(root, f)
+                          if best is None or os.path.getsize(p) > os.path.getsize(best):
+                              best = p
+          print(best or "")
+          PYICON
+          )"
+          if [ -n "$ICON" ]; then cp "$ICON" sidestore-source/icon.png; else echo "::warning::No AppIcon PNG found."; fi
 
           # --------------------------------------------------------
           # Update SideStore apps.json
@@ -550,14 +539,14 @@ jobs:
                   datetime.timezone.utc
               ).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "localizedDescription": (
-                  f"Sukavina {os.environ['APP_VERSION']}, "
+                  f"{os.environ['IOS_APP_NAME']} {os.environ['APP_VERSION']}, "
                   f"build {os.environ['APP_BUILD']}."
               ),
               "downloadURL": os.environ["DOWNLOAD_URL"],
               "size": Path(
                   os.environ["IPA_PATH"]
               ).stat().st_size,
-              "minOSVersion": "17.0",  # = IPHONEOS_DEPLOYMENT_TARGET
+              "minOSVersion": os.environ.get("MIN_OS", "16.0"),  # = MinimumOSVersion of the built app
           }
 
 
@@ -573,6 +562,22 @@ jobs:
               None,
           )
 
+
+          if app is None and bundle_id != "net.sukavinagroup.user":
+              # Any other app: generic entry from the detected app name.
+              name = os.environ["IOS_APP_NAME"]
+              app = {
+                  "name": name,
+                  "bundleIdentifier": bundle_id,
+                  "developerName": name,
+                  "subtitle": name,
+                  "localizedDescription": f"Ứng dụng {name}.",
+                  "iconURL": f"https://raw.githubusercontent.com/{os.environ['SIDESTORE_REPO']}/main/icon.png",
+                  "tintColor": "D91F2B",
+                  "permissions": [],
+                  "versions": [],
+              }
+              source.setdefault("apps", []).append(app)
 
           if app is None:
               app = {
@@ -642,7 +647,7 @@ jobs:
 
           git config \
             user.name \
-            'Sukavina Release Bot'
+            "$IOS_APP_NAME Release Bot"
 
           git config \
             user.email \
@@ -655,7 +660,7 @@ jobs:
           if ! git diff --cached --quiet; then
 
             git commit \
-              -m "release: Sukavina ${APP_VERSION} (${APP_BUILD})"
+              -m "release: ${IOS_APP_NAME} ${APP_VERSION} (${APP_BUILD})"
 
             # Git push is safe to retry: after a remote success the next
             # attempt simply reports that the branch is up to date.
@@ -673,7 +678,7 @@ jobs:
       - name: Build summary
         run: |
           {
-            echo "## Sukavina iOS Build"
+            echo "## ${IOS_APP_NAME} iOS Build"
             echo ""
             echo "| Item | Value |"
             echo "|---|---|"
@@ -683,5 +688,5 @@ jobs:
             echo "| SideStore publish | \`${{ inputs.publish_to_sidestore }}\` |"
             echo ""
             echo "Artifact:"
-            echo "\`Sukavina-${APP_VERSION}-${APP_BUILD}\`"
+            echo "\`${IOS_IPA_NAME}-${APP_VERSION}-${APP_BUILD}\`"
           } >> "$GITHUB_STEP_SUMMARY"

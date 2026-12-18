@@ -42,7 +42,14 @@ jobs:
           XCODE_MAJOR="$(xcodebuild -version | awk '/^Xcode /{split($2, v, "."); print v[1]}')"
           test "${XCODE_MAJOR:-0}" -ge 27 || { echo "error: Xcode 27 or later is required (found ${XCODE_MAJOR:-none})." >&2; ls -d /Applications/Xcode*.app >&2 || true; exit 1; }
           xcodebuild -showsdks | grep -i 'iphoneos' || true
-          swift test --package-path apps/ios/App
+          # Shared logic tests: the Swift package next to the Xcode project, when there is one.
+          PKG="$(find . -name Package.swift -not -path '*/.build/*' -not -path '*/node_modules/*' -not -path '*/Pods/*' \
+            -exec sh -c 'd=$(dirname "$1"); ls -d "$d"/*.xcodeproj >/dev/null 2>&1 && [ -d "$d/SharedTests" -o -d "$d/Tests" ] && echo "$d"' _ {} \; | head -n 1)"
+          if [ -n "$PKG" ]; then
+            swift test --package-path "$PKG"
+          else
+            echo "No Swift package with tests next to the Xcode project; skipping."
+          fi
 
   archive-and-upload:
     name: Archive and upload TestFlight build
@@ -55,18 +62,20 @@ jobs:
       MARKETING_VERSION: ${{ inputs.marketing_version }}
       CURRENT_PROJECT_VERSION: ${{ inputs.current_project_version }}
 
-      APP_BUNDLE_ID: net.sukavinagroup.user
-      WIDGET_BUNDLE_ID: net.sukavinagroup.user.AttendanceWidget
-      # "Họp trực tuyến" screen sharing (Broadcast Upload extension).
-      BROADCAST_BUNDLE_ID: net.sukavinagroup.user.broadcast
-      IOS_TEAM_ID: TZWRHJ9UYN
+      # App, extensions and team are detected (project + profiles). Optional overrides:
+      IOS_OVERRIDE_PROJECT: ${{ vars.IOS_PROJECT }}
+      IOS_OVERRIDE_SCHEME: ${{ vars.IOS_SCHEME }}
+      IOS_OVERRIDE_BUNDLE_ID: ${{ vars.IOS_APP_BUNDLE_ID }}
+      IOS_OVERRIDE_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
 
       IOS_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
       IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
       IOS_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_APPSTORE_PROFILE_BASE64 }}
+      # Extension profiles are optional and matched to each extension by bundle ID.
       IOS_WIDGET_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_APPSTORE_PROFILE_BASE64 }}
-      # App Store profile named "Sukavina Broadcast App Store 2026" for BROADCAST_BUNDLE_ID.
       IOS_BROADCAST_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_BROADCAST_APPSTORE_PROFILE_BASE64 }}
+      # More extensions: base64 profiles separated by spaces or new lines.
+      IOS_EXTRA_PROFILES_BASE64: ${{ secrets.IOS_EXTRA_PROFILES_BASE64 }}
 
       APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
       APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
@@ -101,7 +110,7 @@ jobs:
           set -euo pipefail
 
           echo "======================================"
-          echo "Sukavina TestFlight build"
+          echo "TestFlight build"
           echo "MARKETING_VERSION=$MARKETING_VERSION"
           echo "CURRENT_PROJECT_VERSION=$CURRENT_PROJECT_VERSION"
           echo "======================================"
@@ -128,6 +137,14 @@ jobs:
             exit 1
           fi
 
+      - name: Detect the iOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/detect-ios-app.sh
+          # Later steps read APP_BUNDLE_ID.
+          printf 'APP_BUNDLE_ID=%s\n' "$(sed -n '/^IOS_APP_BUNDLE_ID<</{n;p;}' "$GITHUB_ENV" | tail -n 1)" >> "$GITHUB_ENV"
+
       # ============================================================
       # 3. VALIDATE SECRETS
       # ============================================================
@@ -140,8 +157,6 @@ jobs:
             IOS_DISTRIBUTION_CERTIFICATE_BASE64
             IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
             IOS_APPSTORE_PROFILE_BASE64
-            IOS_WIDGET_APPSTORE_PROFILE_BASE64
-            IOS_BROADCAST_APPSTORE_PROFILE_BASE64
             APPSTORE_ISSUER_ID
             APPSTORE_KEY_ID
             APPSTORE_PRIVATE_KEY_BASE64
@@ -205,67 +220,72 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" \
             "$KEYCHAIN_PATH"
 
-          install_profile() {
-            local encoded="$1"
-            local label="$2"
+          # Install every profile we were given and note which bundle ID each one signs.
+          PROFILE_INDEX="$TEMP_DIR/profiles.txt"
+          : > "$PROFILE_INDEX"
+          install_profile() {   # $1 = base64 profile, $2 = label
+            local encoded="$1" label="$2"
             local profile="$TEMP_DIR/${label}.mobileprovision"
             local plist="$TEMP_DIR/${label}.plist"
-
-            echo "$encoded" \
-              | base64 -D \
-              > "$profile"
-
-            security cms \
-              -D \
-              -i "$profile" \
-              > "$plist"
-
-            local uuid
-            local name
-
-            uuid=$(
-              /usr/libexec/PlistBuddy \
-                -c 'Print :UUID' \
-                "$plist"
-            )
-
-            name=$(
-              /usr/libexec/PlistBuddy \
-                -c 'Print :Name' \
-                "$plist"
-            )
-
-            cp \
-              "$profile" \
-              "$HOME/Library/MobileDevice/Provisioning Profiles/${uuid}.mobileprovision"
-
-            printf '%s' "$name"
+            printf '%s' "$encoded" | base64 -D > "$profile"
+            security cms -D -i "$profile" > "$plist"
+            local uuid name team appid
+            uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$plist")
+            name=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$plist")
+            team=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$plist")
+            appid=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$plist")
+            cp "$profile" "$HOME/Library/MobileDevice/Provisioning Profiles/${uuid}.mobileprovision"
+            printf '%s|%s|%s\n' "${appid#"$team".}" "$name" "$team" >> "$PROFILE_INDEX"
+            echo "Installed profile \"$name\" for ${appid#"$team".}"
           }
 
-          APP_PROFILE_NAME="$(
-            install_profile \
-              "$IOS_APPSTORE_PROFILE_BASE64" \
-              app
-          )"
+          install_profile "$IOS_APPSTORE_PROFILE_BASE64" app
+          [ -n "${IOS_WIDGET_APPSTORE_PROFILE_BASE64:-}" ] && install_profile "$IOS_WIDGET_APPSTORE_PROFILE_BASE64" widget
+          [ -n "${IOS_BROADCAST_APPSTORE_PROFILE_BASE64:-}" ] && install_profile "$IOS_BROADCAST_APPSTORE_PROFILE_BASE64" broadcast
+          i=0
+          for extra in ${IOS_EXTRA_PROFILES_BASE64:-}; do
+            i=$((i + 1)); install_profile "$extra" "extra$i"
+          done
 
-          WIDGET_PROFILE_NAME="$(
-            install_profile \
-              "$IOS_WIDGET_APPSTORE_PROFILE_BASE64" \
-              widget
-          )"
+          # Pick the profile for a bundle ID: exact match first, then a wildcard profile.
+          profile_for() {
+            local bid="$1" line pat
+            line=$(awk -F'|' -v b="$bid" '$1 == b' "$PROFILE_INDEX" | head -n 1)
+            if [ -z "$line" ]; then
+              while IFS= read -r l; do
+                pat="${l%%|*}"
+                case "$pat" in *\*) [[ "$bid" == ${pat} ]] && { line="$l"; break; } ;; esac
+              done < "$PROFILE_INDEX"
+            fi
+            printf '%s' "$line"
+          }
 
-          BROADCAST_PROFILE_NAME="$(
-            install_profile \
-              "$IOS_BROADCAST_APPSTORE_PROFILE_BASE64" \
-              broadcast
-          )"
+          PROFILE_MAP=""
+          MISSING=""
+          IOS_TEAM_ID="${IOS_OVERRIDE_TEAM_ID:-}"
+          for BID in "$APP_BUNDLE_ID" $(printf '%s\n' "$IOS_EXTENSIONS" | cut -s -d'|' -f2); do
+            [ -n "$BID" ] || continue
+            LINE="$(profile_for "$BID")"
+            if [ -z "$LINE" ]; then MISSING="$MISSING $BID"; continue; fi
+            PROFILE_MAP="${PROFILE_MAP}${BID}|$(printf '%s' "$LINE" | cut -d'|' -f2)"$'\n'
+            [ -n "${IOS_TEAM_ID:-}" ] || IOS_TEAM_ID="$(printf '%s' "$LINE" | cut -d'|' -f3)"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "ERROR: no App Store provisioning profile for:$MISSING" >&2
+            echo "Add it as IOS_WIDGET_/IOS_BROADCAST_APPSTORE_PROFILE_BASE64 or IOS_EXTRA_PROFILES_BASE64." >&2
+            exit 1
+          fi
+          echo "Signing map (bundle ID | profile):"
+          printf '%s' "$PROFILE_MAP"
+          echo "Team: $IOS_TEAM_ID"
 
           {
             echo "KEYCHAIN_PATH=$KEYCHAIN_PATH"
             echo "TEMP_DIR=$TEMP_DIR"
-            echo "APP_PROFILE_NAME=$APP_PROFILE_NAME"
-            echo "WIDGET_PROFILE_NAME=$WIDGET_PROFILE_NAME"
-            echo "BROADCAST_PROFILE_NAME=$BROADCAST_PROFILE_NAME"
+            echo "IOS_TEAM_ID=$IOS_TEAM_ID"
+            echo "PROFILE_MAP<<__PROFILE_MAP__"
+            printf '%s' "$PROFILE_MAP"
+            echo "__PROFILE_MAP__"
           } >> "$GITHUB_ENV"
 
       # ============================================================
@@ -276,7 +296,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ARCHIVE_PATH="$RUNNER_TEMP/Sukavina.xcarchive"
+          ARCHIVE_PATH="$RUNNER_TEMP/${IOS_IPA_NAME}.xcarchive"
 
           echo "======================================"
           echo "Building TestFlight archive"
@@ -285,8 +305,8 @@ jobs:
           echo "======================================"
 
           xcodebuild \
-            -project apps/ios/App/App.xcodeproj \
-            -scheme App \
+            "$IOS_CONTAINER_FLAG" "$IOS_CONTAINER" \
+            -scheme "$IOS_SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -402,17 +422,13 @@ jobs:
             -c 'Add :provisioningProfiles dict' \
             "$EXPORT_OPTIONS"
 
-          /usr/libexec/PlistBuddy \
-            -c 'Add :provisioningProfiles:'"$APP_BUNDLE_ID"' string '"$APP_PROFILE_NAME" \
-            "$EXPORT_OPTIONS"
-
-          /usr/libexec/PlistBuddy \
-            -c 'Add :provisioningProfiles:'"$WIDGET_BUNDLE_ID"' string '"$WIDGET_PROFILE_NAME" \
-            "$EXPORT_OPTIONS"
-
-          /usr/libexec/PlistBuddy \
-            -c 'Add :provisioningProfiles:'"$BROADCAST_BUNDLE_ID"' string '"$BROADCAST_PROFILE_NAME" \
-            "$EXPORT_OPTIONS"
+          # One entry per signed bundle (app + every extension), from the signing step.
+          while IFS='|' read -r BID PNAME; do
+            [ -n "$BID" ] || continue
+            /usr/libexec/PlistBuddy \
+              -c "Add :provisioningProfiles:$BID string $PNAME" \
+              "$EXPORT_OPTIONS"
+          done <<< "$PROFILE_MAP"
 
           xcodebuild \
             -exportArchive \
@@ -478,7 +494,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "## Sukavina TestFlight Upload"
+            echo "## ${IOS_APP_NAME} TestFlight Upload"
             echo ""
             echo "| Item | Value |"
             echo "|---|---|"
