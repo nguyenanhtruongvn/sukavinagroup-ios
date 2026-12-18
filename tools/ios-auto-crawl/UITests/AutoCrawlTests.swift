@@ -178,7 +178,7 @@ final class AutoCrawlTests: XCTestCase {
         step += 1
         let where_ = describe(path + [control])
         print("CRAWL: step \(step) \(where_)")
-        element.tap()
+        guard safeTap(element) else { return false }
         pause(1.2)
         if app.state == .notRunning || app.state == .unknown {
             pause(1)
@@ -323,8 +323,7 @@ final class AutoCrawlTests: XCTestCase {
         signInIfNeeded()
         for control in path {
             let element = resolve(control)
-            guard element.waitForExistence(timeout: 6), element.isHittable else { return false }
-            element.tap()
+            guard element.waitForExistence(timeout: 6), element.isHittable, safeTap(element) else { return false }
             pause(1.2)
         }
         return signature() == screen
@@ -335,11 +334,11 @@ final class AutoCrawlTests: XCTestCase {
     private func closeSomething() -> Bool {
         let back = app.navigationBars.buttons.element(boundBy: 0)
         if back.exists, back.isHittable, !isForbidden(back.label) {
-            back.tap(); pause(1.2); return true
+            if safeTap(back) { pause(1.2); return true }
         }
         for title in Self.closeWords {
             let button = app.buttons[title].firstMatch
-            if button.exists && button.isHittable { button.tap(); pause(1.2); return true }
+            if button.exists && button.isHittable && safeTap(button) { pause(1.2); return true }
         }
         let before = signature()
         let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
@@ -388,7 +387,7 @@ final class AutoCrawlTests: XCTestCase {
             var closed = false
             for title in ["Not Now", "Để sau", "Không phải bây giờ", "Lúc khác"] {
                 let button = app.buttons[title].firstMatch
-                if button.exists && button.isHittable { button.tap(); pause(1.5); closed = true }
+                if button.exists && button.isHittable && safeTap(button) { pause(1.5); closed = true }
             }
             if !closed { return }
         }
@@ -492,6 +491,17 @@ final class AutoCrawlTests: XCTestCase {
         shot.name = String(format: "%03d %@", step, name)
         shot.lifetime = .keepAlways
         add(shot)
+    }
+
+    /// Taps the element's centre by coordinate: if the screen changes between
+    /// the check and the tap, this taps empty space instead of failing the test.
+    private func safeTap(_ element: XCUIElement) -> Bool {
+        let frame = element.frame
+        guard frame.width > 0, frame.height > 0 else { return false }
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+            .tap()
+        return true
     }
 
     private func pause(_ seconds: TimeInterval) {
