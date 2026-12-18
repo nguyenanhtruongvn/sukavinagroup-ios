@@ -1,13 +1,19 @@
 name: Tự dò màn hình iOS
 description: >-
   Builds the app-independent crawler (this folder) and runs it on a booted
-  simulator that already has the app installed. Fails on a crash or a hang.
+  simulator that already has the app installed. Fails on a crash or a hang;
+  display problems (text cut off, text over text, unreadable text) are
+  reported as warnings. Call it once per look (light, dark) with a label.
   Used by "Test ios 16, 17, 18, 26, 27" and "Tự dò màn hình … (mọi app)".
 
 inputs:
   udid:
     description: Booted simulator with the app installed
     required: true
+  label:
+    description: Name of this pass in the summary, e.g. "iOS 18 · tối"
+    required: false
+    default: ''
   bundle-id:
     description: Bundle identifier of the app under test
     required: true
@@ -53,6 +59,8 @@ runs:
       run: |
         set +e
         SRC="$RUNNER_TEMP/autocrawl-src"
+        # Already built by an earlier pass in this job.
+        if [ -d "$RUNNER_TEMP/crawl-dd/Build/Products" ]; then echo "Crawler already built"; exit 0; fi
         rm -rf "$SRC" && cp -R "$GITHUB_ACTION_PATH" "$SRC"
         command -v xcodegen >/dev/null || brew install xcodegen > /dev/null 2>&1
         (cd "$SRC" && xcodegen generate --quiet) || exit 1
@@ -78,6 +86,7 @@ runs:
         EXECUTABLE: ${{ inputs.executable }}
         UDID: ${{ inputs.udid }}
         SHOTS: ${{ inputs.screenshots-dir }}
+        LABEL: ${{ inputs.label }}
       run: |
         set +e
         SRC="$RUNNER_TEMP/autocrawl-src"
@@ -133,9 +142,19 @@ runs:
           mkdir -p "$SHOTS"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/crawl.xcresult" --output-path "$SHOTS" > /dev/null 2>&1 || true
         fi
-        # One line in the run summary per iOS version.
+        # The run summary: one line per pass, then its display problems.
         DONE="$(grep -E '^CRAWL: done\.' "$RUNNER_TEMP/crawl-test.log" | tail -n 1)"
+        DISPLAY="$(grep -E '^CRAWL: DISPLAY ' "$RUNNER_TEMP/crawl-test.log" | sed 's/^CRAWL: DISPLAY //')"
+        COUNT="$(printf '%s' "$DISPLAY" | grep -c . || true)"
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$DONE" ]; then
-          echo "- Tự dò màn hình: ${DONE#CRAWL: done. }" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "- **Tự dò màn hình${LABEL:+ ($LABEL)}**: ${DONE#CRAWL: done. }"
+            printf '%s\n' "$DISPLAY" | grep . | head -n 60 | sed 's/^/  - /'
+            [ "$COUNT" -gt 60 ] && echo "  - … và $((COUNT - 60)) chỗ khác (xem log)"
+          } >> "$GITHUB_STEP_SUMMARY"
         fi
+        # GitHub shows at most 10 warnings per step.
+        printf '%s\n' "$DISPLAY" | grep . | head -n 10 | while IFS= read -r line; do
+          echo "::warning title=Lỗi hiển thị${LABEL:+ ($LABEL)}::$line"
+        done
         exit $STATUS
