@@ -72,6 +72,10 @@ final class AutoCrawlTests: XCTestCase {
     private var crashes: [String] = []
     private var skippedLabels = Set<String>()
     private var openedScreens = 0
+    /// Signature of the screen after the last tap (saves a snapshot per control).
+    private var currentScreen = ""
+    /// Each tab gets an equal share of the remaining time.
+    private var tabDeadline = Date.distantFuture
 
     private struct Control {
         let key: String
@@ -125,11 +129,14 @@ final class AutoCrawlTests: XCTestCase {
             explore(path: [], depth: 0)
         } else {
             print("CRAWL: tabs \(tabs.map(\.shown).joined(separator: ", "))")
-            for tab in tabs where withinBudget {
+            for (number, tab) in tabs.enumerated() where withinBudget {
+                let share = deadline.timeIntervalSinceNow / Double(tabs.count - number)
+                tabDeadline = Date().addingTimeInterval(share)
                 backToTabs(tab)
                 guard tap(tab, path: []) else { continue }
                 explore(path: [tab], depth: 0)
             }
+            tabDeadline = .distantFuture
         }
         rotateAndBackground()
 
@@ -143,11 +150,12 @@ final class AutoCrawlTests: XCTestCase {
 
     // MARK: - Exploring
 
-    private var withinBudget: Bool { step < maxSteps && Date() < deadline }
+    private var withinBudget: Bool { step < maxSteps && Date() < deadline && Date() < tabDeadline }
 
     private func explore(path: [Control], depth: Int) {
         dismissPrompts()
         let screen = signature()
+        currentScreen = screen
         guard !exploredScreens.contains(screen) else { return }
         exploredScreens.insert(screen)
         guard depth < maxDepth else { return }
@@ -159,10 +167,9 @@ final class AutoCrawlTests: XCTestCase {
             guard !triedControls.contains(tried) else { continue }
             triedControls.insert(tried)
             // Still on this screen? If not (and it cannot be reached again), stop here.
-            if signature() != screen && !returnTo(screen, path: path) { return }
+            if currentScreen != screen && !returnTo(screen, path: path) { return }
             guard tap(control, path: path) else { continue }
-            let now = signature()
-            if now != screen {
+            if currentScreen != screen {
                 openedScreens += 1
                 explore(path: path + [control], depth: depth + 1)
                 if !returnTo(screen, path: path) { return }
@@ -193,6 +200,7 @@ final class AutoCrawlTests: XCTestCase {
                 keepScreenshot("crash \(step)")
                 launch()
                 signInIfNeeded()
+                currentScreen = signature()
                 return false
             }
         }
@@ -203,6 +211,7 @@ final class AutoCrawlTests: XCTestCase {
         }
         dismissAlertIfAny()
         keepScreenshot(where_)
+        currentScreen = signature()
         return true
     }
 
@@ -318,6 +327,7 @@ final class AutoCrawlTests: XCTestCase {
     }
 
     private func returnTo(_ screen: String, path: [Control]) -> Bool {
+        defer { currentScreen = signature() }
         for _ in 0..<4 {
             if signature() == screen { return true }
             if dismissAlertIfAny() { continue }
