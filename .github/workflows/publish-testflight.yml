@@ -1,6 +1,6 @@
 name: Publish iOS to TestFlight
+run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub hết máy Mac)', inputs.retry_of) || format('TestFlight {0} ({1})', inputs.marketing_version, inputs.current_project_version) }}
 
-run-name: TestFlight ${{ inputs.marketing_version }} (${{ inputs.current_project_version }})
 
 on:
   workflow_dispatch:
@@ -14,16 +14,22 @@ on:
         description: "CURRENT_PROJECT_VERSION - ví dụ: 56"
         required: true
         type: string
+      retry_of:
+        description: 'Để trống (công cụ tự điền khi chạy lại vì GitHub hết máy Mac)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: sukavina-testflight
+  group: sukavina-testflight${{ inputs.retry_of && '-retry' || '' }}
   cancel-in-progress: false
 
 jobs:
   shared-logic-tests:
+    if: ${{ inputs.retry_of == '' }}
     name: Shared logic unit tests
     runs-on: xcode-27
     timeout-minutes: 15
@@ -709,3 +715,74 @@ jobs:
           rm -rf \
             "${TEMP_DIR:-}" \
             "$HOME/.appstoreconnect/private_keys"
+
+  # ============================================================
+  # AUTO RE-RUN WHEN GITHUB HAD NO MAC (built in, no extra file)
+  # GitHub's Mac pool sometimes runs out: a job then fails with "The job
+  # was not acquired by Runner" without running a single step, which says
+  # nothing about the app and uploads nothing. no-runner-check sees that at
+  # the end of the run and starts this same workflow with retry_of=<run>;
+  # that copy only runs rerun-failed-jobs, which waits for this run to end
+  # and then does "Re-run failed jobs" on it (jobs that passed keep their
+  # result). At most 3 re-runs. Real failures are never re-run.
+  # ============================================================
+  no-runner-check:
+    name: Check for jobs GitHub found no Mac for
+    needs: [shared-logic-tests, archive-and-upload]
+    if: ${{ always() && !cancelled() && inputs.retry_of == '' && contains(needs.*.result, 'failure') && github.run_attempt <= 3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUTS_JSON: ${{ toJSON(github.event.inputs) }}
+    steps:
+      - name: Start a re-run if a job got no runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          NO_RUNNER=""
+          for JOB in $(gh api --paginate "repos/$REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .id'); do
+            MESSAGES="$(gh api "repos/$REPO/check-runs/$JOB/annotations" --jq '.[].message' || true)"
+            if [[ "$MESSAGES" == *"not acquired by Runner"* ]]; then
+              NO_RUNNER="$NO_RUNNER, $(gh api "repos/$REPO/actions/jobs/$JOB" --jq .name)"
+            fi
+          done
+          NO_RUNNER="${NO_RUNNER#, }"
+          if [ -z "$NO_RUNNER" ]; then
+            echo "Every failed job got a runner: a real failure, not re-run." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          WF_FILE="$(basename "${GITHUB_WORKFLOW_REF%@*}")"
+          echo "$INPUTS_JSON" | jq --arg id "$GITHUB_RUN_ID" '(. // {}) + {retry_of: $id} | with_entries(.value |= tostring)' > "$RUNNER_TEMP/inputs.json"
+          gh workflow run "$WF_FILE" --repo "$REPO" --ref "$GITHUB_REF_NAME" --json < "$RUNNER_TEMP/inputs.json"
+          echo "GitHub found no Mac for: $NO_RUNNER. Re-run $GITHUB_RUN_ATTEMPT of 3 starts in a few minutes (failed jobs only)." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  rerun-failed-jobs:
+    name: Re-run run ${{ inputs.retry_of }} (GitHub had no Mac)
+    if: ${{ inputs.retry_of != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.retry_of }}
+    steps:
+      - name: Wait for the run to end, then re-run its failed jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          while [ "$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .status)" != "completed" ]; do sleep 30; done
+          ATTEMPT="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .run_attempt)"
+          # Give GitHub's Mac pool a few minutes before asking again.
+          sleep $(( 180 * ATTEMPT ))
+          gh run rerun "$RUN_ID" --failed --repo "$REPO"
+          echo "Started re-run $ATTEMPT of 3 for run $RUN_ID (failed jobs only): https://github.com/$REPO/actions/runs/$RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"

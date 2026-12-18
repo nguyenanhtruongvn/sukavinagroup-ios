@@ -7,7 +7,9 @@ name: Retry jobs GitHub found no Mac for
 # single step (2026-12-14, "Test ios 16, 17, 18, 26, 27" runs #60 and #61).
 # That says nothing about the app.
 #
-# When one of the iOS workflows below (tests, TestFlight, the SideStore IPA)
+# The three release tools (Test ios 16-27, Build unsigned iOS IPA, Publish
+# iOS to TestFlight) now carry this re-run themselves (job no-runner-check).
+# When one of the other iOS workflows below
 # finishes without success, this
 # job (on Ubuntu, which does not run short) looks at its jobs. If any of them
 # got no runner, it waits a little and re-runs the failed jobs of that run
@@ -19,13 +21,8 @@ name: Retry jobs GitHub found no Mac for
 on:
   workflow_run:
     workflows:
-      - "Test ios 16, 17, 18, 26, 27"
       - "Test họp trực tuyến iOS 16, 17, 18, 26, 27"
       - "Ảnh đơn từ và đặt phòng iOS 16, 17, 27"
-      # A release job that got no Mac never ran a step, so nothing was
-      # uploaded and re-running it is safe (TestFlight run #194, 2026-12-15).
-      - "Publish iOS to TestFlight"
-      - "Build unsigned iOS IPA"
     types: [completed]
   workflow_dispatch:
     inputs:
