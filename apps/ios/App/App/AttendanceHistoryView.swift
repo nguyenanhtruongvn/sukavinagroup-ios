@@ -455,7 +455,10 @@ struct ModernAttendanceHistoryView: View {
                 .font(.caption2)
                 .foregroundStyle(AppTheme.muted)
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
+                // Up to 3 lines and slightly smaller if a word is wider than
+                // the cell ("Làm chủ nhật" with the largest text size).
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 2)
