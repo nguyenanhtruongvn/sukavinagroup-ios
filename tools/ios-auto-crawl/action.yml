@@ -27,6 +27,14 @@ inputs:
   login-password:
     required: false
     default: ''
+  no-login:
+    description: "'true' when the app needs no test account (a sign-in form then does not fail the crawl)"
+    required: false
+    default: 'false'
+  variants:
+    description: Launch arguments to crawl too (debug previews), variants separated by |, arguments by spaces
+    required: false
+    default: ''
   forbidden:
     description: Extra labels never to tap, separated by |
     required: false
@@ -44,7 +52,7 @@ inputs:
     required: false
     default: '2'
   tabs:
-    description: Only these tabs, separated by | (empty = every tab)
+    description: Only these tabs, separated by | (empty = every tab, - = none)
     required: false
     default: ''
   rows-per-screen:
@@ -88,6 +96,8 @@ runs:
         TEST_RUNNER_CRAWL_SCROLL_PAGES: ${{ inputs.scroll-pages }}
         TEST_RUNNER_CRAWL_ROWS_PER_SCREEN: ${{ inputs.rows-per-screen }}
         TEST_RUNNER_CRAWL_TABS: ${{ inputs.tabs }}
+        TEST_RUNNER_CRAWL_VARIANTS: ${{ inputs.variants }}
+        TEST_RUNNER_CRAWL_NO_LOGIN: ${{ inputs.no-login == 'true' && '1' || '' }}
         EXECUTABLE: ${{ inputs.executable }}
         UDID: ${{ inputs.udid }}
         SHOTS: ${{ inputs.screenshots-dir }}
@@ -150,6 +160,11 @@ runs:
         # The run summary: one line per pass, then its display problems.
         DONE="$(grep -E '^CRAWL: done\.' "$RUNNER_TEMP/crawl-test.log" | tail -n 1)"
         DISPLAY="$(grep -E '^CRAWL: DISPLAY ' "$RUNNER_TEMP/crawl-test.log" | sed 's/^CRAWL: DISPLAY //')"
+        if grep -q '^CRAWL: NEEDS LOGIN' "$RUNNER_TEMP/crawl-test.log"; then
+          MSG="App cần đăng nhập: thêm 2 secrets TEST_LOGIN_USER và TEST_LOGIN_PASSWORD (Settings › Secrets and variables › Actions) rồi chạy lại. Chỉ cần làm một lần."
+          echo "::error title=Thiếu tài khoản đăng nhập thử::$MSG"
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- **$MSG**" >> "$GITHUB_STEP_SUMMARY"
+        fi
         COUNT="$(printf '%s' "$DISPLAY" | grep -c . || true)"
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$DONE" ]; then
           {

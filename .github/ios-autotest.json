@@ -1,0 +1,18 @@
+{
+  "forbidden": [
+    "Món nước",
+    "Món chay",
+    "Món thường",
+    "Tăng ca",
+    "Quét mã nhận món",
+    "Bỏ lịch",
+    "Tắt mic tất cả",
+    "Mời ra",
+    "Giao quyền đồng chủ trì",
+    "Thu hồi quyền đồng chủ trì",
+    "Yêu cầu xóa tài khoản",
+    "Ngồi cùng phòng",
+    "Chia sẻ màn hình"
+  ],
+  "no_login": false
+}
