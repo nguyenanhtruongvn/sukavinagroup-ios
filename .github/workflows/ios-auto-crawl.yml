@@ -117,7 +117,7 @@ jobs:
       - id: plan
         shell: bash
         env:
-          VERSIONS: ${{ github.event_name == 'push' && '27' || inputs.ios_versions || '27,26,18,17,16' }}
+          VERSIONS: ${{ github.event_name == 'push' && '27,26,18,17,16' || inputs.ios_versions || '27,26,18,17,16' }}
           RUNNER27: ${{ inputs.runner_xcode27 || 'xcode-27' }}
         run: |
           set -euo pipefail
