@@ -11,7 +11,12 @@ Bộ công cụ tự mở app iOS trên iPhone ảo iOS 17, 18, 26, 27 (iOS 16: 
 
 ## Trong "Test ios 16, 17, 18, 26, 27"
 
-Workflow `ios-ui-crash-walk.yml` chạy bộ dò này **ngay sau kịch bản có sẵn** (CrashWalkTests, nếu app có) trên cùng iPhone ảo, kể cả khi kịch bản lỗi. Mỗi đời iOS thử thêm một kiểu giao diện mà không tốn thêm thời gian: iOS 26 chạy chế độ tối, iOS 18 dùng cỡ chữ lớn nhất. Mỗi màn hình được cuộn thêm `scroll-pages` trang để tìm cả nút nằm dưới. App bị treo (không phản hồi 3 lần liên tiếp) cũng tính là lỗi. Đặt `crawl_minutes` = 0 khi chạy tay để bỏ phần dò.
+Workflow `ios-ui-crash-walk.yml` chạy bộ dò này **ngay sau kịch bản có sẵn** (CrashWalkTests, nếu app có) trên cùng iPhone ảo, kể cả khi kịch bản lỗi.
+
+- **Thiết bị:** mỗi đời iOS dùng iPhone **màn hình nhỏ nhất mà đời iOS đó còn hỗ trợ** (cỡ iPhone 8 / SE, 375×667 điểm), tự chọn theo máy ảo có trên GitHub. Tên máy được ghi ở đầu phần kết quả của từng đời iOS.
+- **Sáng và tối:** bộ dò chạy 2 lượt, lượt đầu giao diện sáng, lượt sau giao diện tối. iOS 18 dùng thêm cỡ chữ lớn nhất ở cả 2 lượt.
+- **Lỗi hiển thị:** trên mỗi màn hình mới, bộ dò kiểm tra chữ/nút bị cắt ở mép màn hình (chỗ không cuộn được), chữ đè lên chữ, và chữ gần như không nhìn thấy (độ tương phản với nền dưới 1,3:1, hay gặp khi đổi sang giao diện tối). Các lỗi này hiện thành cảnh báo trong trang kết quả lượt chạy, không làm job đỏ; văng và treo mới làm job đỏ.
+- Mỗi màn hình được cuộn thêm `scroll-pages` trang để tìm cả nút nằm dưới. App bị treo (không phản hồi 3 lần liên tiếp) cũng tính là lỗi. `crawl_minutes` là số phút cho mỗi lượt; đặt 0 khi chạy tay để bỏ phần dò.
 
 Chép file workflow này sang repository khác cũng được: app được tự nhận diện, kịch bản riêng là tùy chọn, tài khoản thử lấy từ secret `TEST_LOGIN_USER` / `TEST_LOGIN_PASSWORD`, từ cấm riêng đặt ở biến `CRAWL_FORBIDDEN`.
 

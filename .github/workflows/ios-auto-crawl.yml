@@ -20,6 +20,10 @@ name: Tự dò màn hình iOS 16, 17, 18, 26, 27 (mọi app)
 # those simulators); iOS 16 gets a launch check only (no available Xcode can
 # run UI tests on an iOS 16 simulator on GitHub's runners).
 #
+# Each version runs on the smallest iPhone it supports and is crawled twice,
+# in light and in dark mode (iOS 18 also with the largest text size); display
+# problems are reported as warnings.
+#
 # The crawl itself is the composite action tools/ios-auto-crawl, shared with
 # "Test ios 16, 17, 18, 26, 27". Screenshots stay inside the job unless
 # upload_screenshots is set: this
@@ -232,11 +236,26 @@ jobs:
             RUNTIME="$(find_runtime)"
           fi
           if [ -z "$RUNTIME" ]; then echo "::error::No iOS 16 simulator runtime."; exit 1; fi
-          DEVICE_TYPE="$(xcrun simctl list runtimes -j | python3 -c "
-          import json, sys
+          PICKED="$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys, os, plistlib
+          # The smallest iPhone this runtime supports (oldest first on a tie):
+          # small screens show layout problems that big ones hide.
           rt = [r for r in json.load(sys.stdin)['runtimes'] if r['identifier'] == sys.argv[1]][0]
-          print([d['identifier'] for d in rt.get('supportedDeviceTypes', []) if d['name'].startswith('iPhone')][-1])
+          best = None
+          for i, d in enumerate(rt.get('supportedDeviceTypes', [])):
+              if not d['name'].startswith('iPhone'): continue
+              size = (9999, 9999)
+              try:
+                  p = plistlib.load(open(os.path.join(d['bundlePath'], 'Contents/Resources/profile.plist'), 'rb'))
+                  k = float(p.get('mainScreenScale') or 1)
+                  size = (round(p['mainScreenHeight'] / k), round(p['mainScreenWidth'] / k))
+              except Exception: pass
+              if best is None or (size, i) < best[0]: best = ((size, i), d)
+          (h, w), _ = best[0]
+          print(best[1]['identifier'] + chr(9) + best[1]['name'] + chr(9) + ('%dx%d' % (w, h) if h < 9999 else '?'))
           " "$RUNTIME")"
+          DEVICE_TYPE="$(echo "$PICKED" | cut -f1)"
+          echo "Device: $(echo "$PICKED" | cut -f2) ($(echo "$PICKED" | cut -f3) points)"
           ditto -x -k app-under-test.zip .
           UDID="$(xcrun simctl create "Crawl iOS 16" "$DEVICE_TYPE" "$RUNTIME")"
           xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null
@@ -313,29 +332,42 @@ jobs:
             RUNTIME="$(find_runtime)"
           fi
           if [ -z "$RUNTIME" ]; then echo "::error::No iOS ${{ matrix.ios }} simulator runtime."; exit 1; fi
-          DEVICE_TYPE="$(xcrun simctl list runtimes -j | python3 -c "
-          import json, sys
+          PICKED="$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys, os, plistlib
+          # The smallest iPhone this runtime supports (oldest first on a tie):
+          # small screens show layout problems that big ones hide.
           rt = [r for r in json.load(sys.stdin)['runtimes'] if r['identifier'] == sys.argv[1]][0]
-          phones = [d['identifier'] for d in rt.get('supportedDeviceTypes', []) if d['name'].startswith('iPhone')]
-          preferred = [x for x in phones if any(m in x for m in ('iPhone-14', 'iPhone-13', 'iPhone-15', 'iPhone-11'))]
-          print((preferred or phones)[-1])
+          best = None
+          for i, d in enumerate(rt.get('supportedDeviceTypes', [])):
+              if not d['name'].startswith('iPhone'): continue
+              size = (9999, 9999)
+              try:
+                  p = plistlib.load(open(os.path.join(d['bundlePath'], 'Contents/Resources/profile.plist'), 'rb'))
+                  k = float(p.get('mainScreenScale') or 1)
+                  size = (round(p['mainScreenHeight'] / k), round(p['mainScreenWidth'] / k))
+              except Exception: pass
+              if best is None or (size, i) < best[0]: best = ((size, i), d)
+          (h, w), _ = best[0]
+          print(best[1]['identifier'] + chr(9) + best[1]['name'] + chr(9) + ('%dx%d' % (w, h) if h < 9999 else '?'))
           " "$RUNTIME")"
+          DEVICE_TYPE="$(echo "$PICKED" | cut -f1)"
           UDID="$(xcrun simctl create "Crawl iOS ${{ matrix.ios }}" "$DEVICE_TYPE" "$RUNTIME")"
           xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b > /dev/null
           ditto -x -k app-under-test.zip "$RUNNER_TEMP/app"
           xcrun simctl install "$UDID" "$RUNNER_TEMP/app/$APP_NAME" || exit 1
-          # A different look per iOS version, without extra time (as in "Test ios").
-          case "${{ matrix.ios }}" in
-            26) xcrun simctl ui "$UDID" appearance dark ;;
-            18) xcrun simctl ui "$UDID" content_size extra-extra-extra-large ;;
-          esac
+          # iOS 18 also gets the largest text size (both crawls, as in "Test ios").
+          if [ "${{ matrix.ios }}" = "18" ]; then xcrun simctl ui "$UDID" content_size extra-extra-extra-large; fi
+          xcrun simctl ui "$UDID" appearance light
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          echo "Using $RUNTIME on $DEVICE_TYPE ($UDID)"
+          echo "Using $RUNTIME on $(echo "$PICKED" | cut -f2), $(echo "$PICKED" | cut -f3) points ($UDID)"
+          echo "### iOS ${{ matrix.ios }}: $(echo "$PICKED" | cut -f2) ($(echo "$PICKED" | cut -f3) điểm)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Crawl the app on iOS ${{ matrix.ios }}
+      - name: Crawl the app on iOS ${{ matrix.ios }} (sáng)
+        if: ${{ always() && steps.sim.outcome == 'success' }}
         uses: ./autocrawl/tools/ios-auto-crawl
         with:
           udid: ${{ steps.sim.outputs.udid }}
+          label: iOS ${{ matrix.ios }} · sáng${{ matrix.ios == '18' && ' · chữ lớn nhất' || '' }}
           bundle-id: ${{ needs.app.outputs.bundle_id }}
           executable: ${{ needs.app.outputs.executable }}
           login-user: ${{ secrets.login_user || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
@@ -344,7 +376,28 @@ jobs:
           max-steps: ${{ inputs.max_steps || 250 }}
           max-depth: ${{ inputs.max_depth || 4 }}
           minutes: ${{ inputs.minutes || 30 }}
-          screenshots-dir: ${{ inputs.upload_screenshots && format('{0}/shots', runner.temp) || '' }}
+          screenshots-dir: ${{ inputs.upload_screenshots && format('{0}/shots/light', runner.temp) || '' }}
+
+      - name: Switch to dark mode
+        if: ${{ always() && steps.sim.outcome == 'success' }}
+        shell: bash
+        run: xcrun simctl ui "${{ steps.sim.outputs.udid }}" appearance dark && echo "Dark mode on"
+
+      - name: Crawl the app on iOS ${{ matrix.ios }} (tối)
+        if: ${{ always() && steps.sim.outcome == 'success' }}
+        uses: ./autocrawl/tools/ios-auto-crawl
+        with:
+          udid: ${{ steps.sim.outputs.udid }}
+          label: iOS ${{ matrix.ios }} · tối${{ matrix.ios == '18' && ' · chữ lớn nhất' || '' }}
+          bundle-id: ${{ needs.app.outputs.bundle_id }}
+          executable: ${{ needs.app.outputs.executable }}
+          login-user: ${{ secrets.login_user || secrets.SUKAVINA_TEST_EMPLOYEE_CODE }}
+          login-password: ${{ secrets.login_password || secrets.SUKAVINA_TEST_PASSWORD }}
+          forbidden: ${{ env.FORBIDDEN }}
+          max-steps: ${{ inputs.max_steps || 250 }}
+          max-depth: ${{ inputs.max_depth || 4 }}
+          minutes: ${{ inputs.minutes || 30 }}
+          screenshots-dir: ${{ inputs.upload_screenshots && format('{0}/shots/dark', runner.temp) || '' }}
 
       - name: Keep the screenshots
         if: ${{ always() && inputs.upload_screenshots }}

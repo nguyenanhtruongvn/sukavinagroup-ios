@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// App-independent crash crawl. It knows nothing about the app under test:
@@ -30,6 +31,14 @@ import XCTest
 ///
 /// Besides crashes it reports hangs: the app still running but not
 /// answering XCTest three times in a row.
+///
+/// On every new screen (and scrolled page) it also checks the display and
+/// prints `CRAWL: DISPLAY …` lines, which do not fail the test:
+///   - text or a button cut off at the screen edge, outside anything that
+///     scrolls (typical on small screens and with large text);
+///   - text drawn over other text;
+///   - text that can hardly be read: almost no contrast against what is
+///     behind it in the screenshot (typical in dark mode).
 final class AutoCrawlTests: XCTestCase {
 
     // MARK: - Words never tapped
@@ -85,6 +94,9 @@ final class AutoCrawlTests: XCTestCase {
     private var currentScreen = ""
     /// Each tab gets an equal share of the remaining time.
     private var tabDeadline = Date.distantFuture
+    /// Display problems, each reported once (kind + label).
+    private var displayIssues: [String] = []
+    private var displaySeen = Set<String>()
 
     private struct Control {
         let key: String
@@ -133,6 +145,8 @@ final class AutoCrawlTests: XCTestCase {
         print("CRAWL: app \(bundleID), up to \(maxSteps) taps, \(maxDepth) screens deep")
         launch()
         signInIfNeeded()
+        let screenSize = XCUIApplication(bundleIdentifier: bundleID).windows.firstMatch.frame.size
+        print("CRAWL: screen \(Int(screenSize.width))x\(Int(screenSize.height)) points")
 
         let tabs = tabControls()
         if tabs.isEmpty {
@@ -152,7 +166,7 @@ final class AutoCrawlTests: XCTestCase {
         }
         rotateAndBackground()
 
-        print("CRAWL: done. \(step) taps, \(openedScreens) screens opened, \(exploredScreens.count) distinct screens, \(crashes.count) crash(es), \(hangs.count) hang(s).")
+        print("CRAWL: done. \(step) taps, \(openedScreens) screens opened, \(exploredScreens.count) distinct screens, \(crashes.count) crash(es), \(hangs.count) hang(s), \(displayIssues.count) display issue(s).")
         if !skippedLabels.isEmpty {
             print("CRAWL: never tapped (safety words): \(skippedLabels.sorted().prefix(80).joined(separator: " · "))")
         }
@@ -173,6 +187,7 @@ final class AutoCrawlTests: XCTestCase {
         currentScreen = screen
         guard !exploredScreens.contains(screen) else { return }
         exploredScreens.insert(screen)
+        checkDisplay(path, page: 0)
         guard depth < maxDepth else { return }
 
         // The visible part first, then a few pages further down.
@@ -182,6 +197,7 @@ final class AutoCrawlTests: XCTestCase {
                 page = currentScreen
                 guard !exploredScreens.contains(page) else { return }
                 exploredScreens.insert(page)
+                checkDisplay(path, page: pageNumber)
             }
             let controls = screenControls()
             let scrolled = pageNumber > 0 ? " (cuộn \(pageNumber))" : ""
@@ -534,6 +550,104 @@ final class AutoCrawlTests: XCTestCase {
         print("CRAWL: signed in")
     }
 
+    // MARK: - Display checks
+
+    private struct Box {
+        let label: String
+        let frame: CGRect
+        let type: XCUIElement.ElementType
+        /// Child indexes from the root: how close two elements are in the tree.
+        let chain: [Int]
+        let inScroll: Bool
+    }
+
+    private static let scrollTypes: Set<XCUIElement.ElementType> = [
+        .scrollView, .collectionView, .table, .webView, .picker, .pickerWheel, .tabBar,
+    ]
+
+    private func checkDisplay(_ path: [Control], page: Int) {
+        guard let root = try? app.snapshot() else { return }
+        let window = root.frame
+        guard window.width > 0, window.height > 0 else { return }
+        var boxes: [Box] = []
+        func walk(_ node: XCUIElementSnapshot, chain: [Int], inScroll: Bool) {
+            let type = node.elementType
+            if type == .keyboard || type == .statusBar { return }
+            let scroll = inScroll || Self.scrollTypes.contains(type)
+            let label = node.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if type == .staticText || type == .button, !label.isEmpty,
+               node.frame.width >= 4, node.frame.height >= 4, window.intersects(node.frame) {
+                boxes.append(Box(label: label, frame: node.frame, type: type, chain: chain, inScroll: scroll))
+            }
+            for (index, child) in node.children.enumerated() {
+                walk(child, chain: chain + [index], inScroll: scroll)
+            }
+        }
+        walk(root, chain: [], inScroll: false)
+
+        var found: [(kind: String, label: String, note: String)] = []
+        let screen = window.insetBy(dx: -2, dy: -2)
+
+        // 1. Cut off at the screen edge where nothing scrolls.
+        for box in boxes where !box.inScroll && !screen.contains(box.frame) {
+            found.append(("bị cắt ở mép màn hình", box.label, ""))
+        }
+
+        // 2. Text over text. Only close relatives in the tree, so a sheet over
+        //    the screen behind it does not count.
+        let texts = boxes.filter { $0.type == .staticText && screen.contains($0.frame) }
+        for a in texts.indices {
+            for b in texts.indices where b > a {
+                let one = texts[a], two = texts[b]
+                guard one.label != two.label else { continue }
+                let overlap = one.frame.intersection(two.frame)
+                guard !overlap.isNull, overlap.width > 2, overlap.height > 2 else { continue }
+                let smaller = min(one.frame.width * one.frame.height, two.frame.width * two.frame.height)
+                guard overlap.width * overlap.height > 0.25 * smaller else { continue }
+                let shared = zip(one.chain, two.chain).prefix { $0 == $1 }.count
+                guard one.chain.count - shared <= 3, two.chain.count - shared <= 3 else { continue }
+                found.append(("chữ đè lên chữ", "\(one.label) / \(two.label)", ""))
+            }
+        }
+
+        // 3. Text that can hardly be read against what is behind it.
+        if let pixels = ScreenPixels(XCUIScreen.main.screenshot().image, points: window.size) {
+            for text in texts where text.label.count >= 2 && text.frame.width >= 8 && text.frame.height >= 8 {
+                let ratio = pixels.contrast(in: text.frame)
+                if ratio < 1.3, isUncovered(text) {
+                    found.append(("chữ khó đọc", text.label, String(format: "(tương phản %.2f:1)", ratio)))
+                }
+            }
+        }
+
+        guard !found.isEmpty else { return }
+        let where_ = describe(path) + (page > 0 ? " (cuộn \(page))" : "")
+        var any = false
+        for issue in found {
+            let key = issue.kind + "|" + issue.label
+            guard !displaySeen.contains(key) else { continue }
+            displaySeen.insert(key)
+            any = true
+            let line = "\(issue.kind): \"\(issue.label.prefix(70))\" \(issue.note) – \(where_)"
+                .replacingOccurrences(of: "\"  –", with: "\" –")
+            displayIssues.append(line)
+            print("CRAWL: DISPLAY \(line)")
+        }
+        if any { keepScreenshot("display \(where_)") }
+    }
+
+    /// The text is on top (not under a sheet or another view): XCTest can hit it.
+    private func isUncovered(_ box: Box) -> Bool {
+        let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", box.label))
+        for element in matches.allElementsBoundByIndex.prefix(6) {
+            let frame = element.frame
+            if abs(frame.minX - box.frame.minX) < 1, abs(frame.minY - box.frame.minY) < 1 {
+                return element.isHittable
+            }
+        }
+        return false
+    }
+
     // MARK: - Rotation and background
 
     private func rotateAndBackground() {
@@ -602,5 +716,64 @@ final class AutoCrawlTests: XCTestCase {
 
     private func pause(_ seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+}
+
+/// A screenshot's pixels, to measure how well text stands out.
+private struct ScreenPixels {
+    let width: Int
+    let height: Int
+    let scale: CGFloat
+    let rgba: [UInt8]
+
+    init?(_ image: UIImage, points: CGSize) {
+        guard let cg = image.cgImage, points.width > 0 else { return nil }
+        let width = cg.width, height = cg.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn: Bool = data.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        self.width = width
+        self.height = height
+        self.scale = CGFloat(width) / points.width
+        self.rgba = data
+    }
+
+    /// WCAG contrast between the darkest and the lightest 1 % of the pixels
+    /// inside the frame: about 1 when the text has the colour of its background.
+    func contrast(in frame: CGRect) -> Double {
+        let x0 = max(0, Int(frame.minX * scale) + 1), x1 = min(width, Int(frame.maxX * scale) - 1)
+        let y0 = max(0, Int(frame.minY * scale) + 1), y1 = min(height, Int(frame.maxY * scale) - 1)
+        guard x1 > x0, y1 > y0 else { return 99 }
+        var histogram = [Int](repeating: 0, count: 256)
+        for y in y0..<y1 {
+            var i = (y * width + x0) * 4
+            for _ in x0..<x1 {
+                histogram[(Int(rgba[i]) * 54 + Int(rgba[i + 1]) * 183 + Int(rgba[i + 2]) * 19) >> 8] += 1
+                i += 4
+            }
+        }
+        let count = (x1 - x0) * (y1 - y0)
+        func level(_ share: Double) -> Int {
+            let target = Int(Double(count) * share)
+            var seen = 0
+            for (value, number) in histogram.enumerated() {
+                seen += number
+                if seen > target { return value }
+            }
+            return 255
+        }
+        func luminance(_ value: Int) -> Double {
+            let c = Double(value) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return (luminance(level(0.99)) + 0.05) / (luminance(level(0.01)) + 0.05)
     }
 }
