@@ -89,22 +89,31 @@ fi
 [ -n "$SCHEME" ] && [ -n "$SETTINGS" ] || { say "ERROR: no scheme builds an iOS app (set the IOS_SCHEME repository variable)."; exit 1; }
 
 # ---------- 3. app + extensions from the build settings ----------
+# A scheme's settings list only the app target, so extensions come from every target of the project.
+ALL_SETTINGS="$(xcodebuild -project "$PROJECT" -alltargets -configuration Release -sdk iphoneos -showBuildSettings -json 2>/dev/null || echo '[]')"
 PARSED="$(
-  printf '%s' "$SETTINGS" | PROJECT_DIR="$PROJECT_DIR" python3 -c '
+  { printf '%s' "$SETTINGS"; printf '\n%s\n' "__ALL__"; printf '%s' "$ALL_SETTINGS"; } | PROJECT_DIR="$PROJECT_DIR" python3 -c '
 import json, os, re, sys, unicodedata
-data = json.load(sys.stdin); pdir = os.environ["PROJECT_DIR"]
+raw = sys.stdin.read().split("\n__ALL__\n", 1)
+data = json.loads(raw[0]); pdir = os.environ["PROJECT_DIR"]
+try: alltargets = json.loads(raw[1]) if len(raw) > 1 and raw[1].strip() else []
+except Exception: alltargets = []
 def rel(p):
     if not p: return ""
     p = os.path.normpath(os.path.join(pdir, p)) if not os.path.isabs(p) else p
     return p if os.path.isfile(p) else ""
-app = None; exts = []
-for t in data:
+app = None; exts = []; seen = set()
+for t in data + alltargets:
     s = t.get("buildSettings", {})
     w = s.get("WRAPPER_EXTENSION")
     if w == "app" and s.get("PRODUCT_TYPE", "").startswith("com.apple.product-type.application") and app is None:
         app = s
-    elif w == "appex":
+    elif w == "appex" and s.get("PRODUCT_BUNDLE_IDENTIFIER") and s.get("FULL_PRODUCT_NAME") not in seen:
+        seen.add(s.get("FULL_PRODUCT_NAME"))
         exts.append("%s|%s|%s" % (s.get("FULL_PRODUCT_NAME", ""), s.get("PRODUCT_BUNDLE_IDENTIFIER", ""), rel(s.get("CODE_SIGN_ENTITLEMENTS"))))
+# only extensions that belong to this app (bundle ID prefix)
+bid = app.get("PRODUCT_BUNDLE_IDENTIFIER", "") if app else ""
+if bid: exts = [e for e in exts if e.split("|")[1].startswith(bid + ".")]
 if app is None: sys.exit("no app target")
 name = app.get("INFOPLIST_KEY_CFBundleDisplayName") or app.get("PRODUCT_NAME") or "App"
 info = app.get("INFOPLIST_FILE")
