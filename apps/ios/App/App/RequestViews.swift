@@ -2282,6 +2282,36 @@ private final class MealToggleButton: UIButton {
 
 // MARK: - iOS 16/17 date field
 
+/// A Bắt đầu / Kết thúc row: the title beside the date and time when both
+/// fit whole, else the field under the title. The title is never cut short.
+final class LegacyDateRowStack: UIStackView {
+    weak var title: UIView?
+    weak var field: UIView?
+    weak var spacer: UIView?
+    /// False with large text sizes: always stacked.
+    var allowsBeside = true {
+        didSet { if oldValue != allowsBeside { setNeedsLayout() } }
+    }
+
+    override func layoutSubviews() {
+        if let title, let field, bounds.width > 0 {
+            let need = title.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 6
+                + field.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
+            arrange(beside: allowsBeside && need <= bounds.width)
+        }
+        super.layoutSubviews()
+    }
+
+    private func arrange(beside: Bool) {
+        let axis: NSLayoutConstraint.Axis = beside ? .horizontal : .vertical
+        guard self.axis != axis || spacer?.isHidden == beside else { return }
+        self.axis = axis
+        alignment = beside ? .center : .leading
+        spacing = beside ? 6 : 8
+        spacer?.isHidden = !beside
+    }
+}
+
 /// A date, time, or date and time field of the iOS 16/17 form, drawn as the
 /// iOS 18+ `DatePopoverField`: the time, then the date ("07:30", "ngày 3
 /// thg 12, 2026"), each in the system's tertiary fill and each its own
@@ -2501,7 +2531,7 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
     private let validationLabel = UILabel()
     /// Bắt đầu / Kết thúc rows: the label beside the field at the default
     /// text sizes, above it at larger ones (as the iOS 18+ `dateRow`).
-    private var dateRows: [(row: UIStackView, spacer: UIView)] = []
+    private var dateRows: [(row: LegacyDateRowStack, spacer: UIView)] = []
     private var kind: EmployeeRequestKind
     /// "Loại đơn" (kept across rebuilds, so a new kind's colours fade in).
     private lazy var kindCard: LegacyRequestKindCard = {
@@ -3060,16 +3090,19 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
         let color = start ? LegacyRequestStyle.red : UIColor.systemGreen
         let icon = LegacyRequestStyle.symbol(start ? "arrow.right.circle.fill" : "checkmark.circle.fill", .subheadline, weight: .semibold, color: color)
         let text = LegacyRequestStyle.label(title, LegacyRequestStyle.font(.subheadline, .semibold), color: color, lines: 1)
-        text.adjustsFontSizeToFitWidth = true
-        text.minimumScaleFactor = 0.8
-        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Never cut to "Bắt…" / "Kết th…": when the row is too narrow the
+        // field moves under the title instead (`LegacyDateRowStack`).
+        text.setContentCompressionResistancePriority(.required, for: .horizontal)
         let label = UIStackView(arrangedSubviews: [icon, text])
         label.spacing = 4
         label.alignment = .center
         // VoiceOver reads the field's own label instead.
         label.accessibilityElementsHidden = true
         let spacer = LegacyRequestStyle.spacer()
-        let row = UIStackView(arrangedSubviews: [label, spacer, field])
+        let row = LegacyDateRowStack(arrangedSubviews: [label, spacer, field])
+        row.title = label
+        row.field = field
+        row.spacer = spacer
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         dateRows.append((row, spacer))
         return row
@@ -3077,11 +3110,8 @@ private final class LegacyRequestComposerController: UIViewController, UITextVie
 
     private func updateDateRowAxes() {
         let compact = LegacyRequestStyle.isCompact(traitCollection)
-        for (row, spacer) in dateRows {
-            row.axis = compact ? .horizontal : .vertical
-            row.alignment = compact ? .center : .leading
-            row.spacing = compact ? 6 : 8
-            spacer.isHidden = !compact
+        for (row, _) in dateRows {
+            row.allowsBeside = compact
         }
     }
 
@@ -4977,23 +5007,38 @@ struct RequestComposer: View {
         range: PartialRangeFrom<Date>? = nil,
         minuteInterval: Int = 1
     ) -> some View {
+        // Beside the picker only when the whole title fits there: on the
+        // narrowest phones it was cut to "Bắt…" / "Kết th…".
         if usesCompactDateRows {
-            HStack(spacing: 6) {
-                requestDateLabel(title, besidePicker: true)
-                    .accessibilityHidden(true)
-                Spacer(minLength: 0)
-                dateTimePicker(title, selection: selection, range: range, minuteInterval: minuteInterval)
-                    .fixedSize()
-                    .layoutPriority(2)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    requestDateLabel(title, besidePicker: true)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    dateTimePicker(title, selection: selection, range: range, minuteInterval: minuteInterval)
+                        .fixedSize()
+                }
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                stackedDateRow(title, selection: selection, range: range, minuteInterval: minuteInterval)
             }
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                requestDateLabel(title)
-                dateTimePicker(title, selection: selection, range: range, minuteInterval: minuteInterval)
-            }
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
+            stackedDateRow(title, selection: selection, range: range, minuteInterval: minuteInterval)
         }
+    }
+
+    /// The title above the picker.
+    private func stackedDateRow(
+        _ title: String,
+        selection: Binding<Date>,
+        range: PartialRangeFrom<Date>?,
+        minuteInterval: Int
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            requestDateLabel(title)
+            dateTimePicker(title, selection: selection, range: range, minuteInterval: minuteInterval)
+        }
+        .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
     }
 
     /// The icon beside the title, the same way in both rows. Beside the
@@ -5008,7 +5053,6 @@ struct RequestComposer: View {
             Text(title)
                 .font(besidePicker ? .subheadline.weight(.semibold) : .body.weight(.semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
         }
         .foregroundStyle(title == "Bắt đầu" ? AppTheme.red : Color.green)
     }
