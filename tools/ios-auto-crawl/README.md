@@ -4,9 +4,9 @@ Bộ công cụ tự mở app iOS trên iPhone ảo iOS 17, 18, 26, 27 (iOS 16: 
 
 ## An toàn: chỉ xem, không thay đổi dữ liệu
 
-- Không gõ chữ vào app, trừ form đăng nhập.
+- Chỉ gõ vào form đăng nhập và ô tìm kiếm (gõ 1 chữ rồi xóa; tìm kiếm chỉ đọc dữ liệu). Bánh xe chọn (giờ, ngày) được xoay 1 nấc; không có gì được gửi đi.
 - Không bấm nút có nhãn như gửi, lưu, xóa, duyệt, từ chối, đặt, mua, thanh toán, tham gia, đăng xuất… Danh sách đầy đủ nằm ở `dangerAnywhere` và `dangerAtStart` trong `UITests/AutoCrawlTests.swift`.
-- Không bấm công tắc, thanh trượt, ô nhập, đường link, và nút không có nhãn.
+- Không bấm công tắc, thanh trượt, ô nhập khác, đường link, và nút không có nhãn.
 - Mỗi app có thể thêm từ cấm riêng qua `forbidden`, ví dụ `Đặt món|Tăng ca`.
 
 ## Trong "Test ios 16, 17, 18, 26, 27"
@@ -18,7 +18,17 @@ Workflow `ios-ui-crash-walk.yml` chạy bộ dò này **ngay sau kịch bản c�
 - **Lỗi hiển thị:** trên mỗi màn hình mới, bộ dò kiểm tra chữ/nút bị cắt ở mép màn hình (chỗ không cuộn được), chữ đè lên chữ, và chữ gần như không nhìn thấy (độ tương phản với nền dưới 1,3:1, hay gặp khi đổi sang giao diện tối). Các lỗi này hiện thành cảnh báo trong trang kết quả lượt chạy, không làm job đỏ; văng và treo mới làm job đỏ.
 - Mỗi màn hình được cuộn thêm `scroll-pages` trang để tìm cả nút nằm dưới. App bị treo (không phản hồi 3 lần liên tiếp) cũng tính là lỗi. `crawl_minutes` là số phút cho mỗi lượt; đặt 0 khi chạy tay để bỏ phần dò.
 
-Chép file workflow này sang repository khác cũng được: app được tự nhận diện, kịch bản riêng là tùy chọn, tài khoản thử lấy từ secret `TEST_LOGIN_USER` / `TEST_LOGIN_PASSWORD`, từ cấm riêng đặt ở biến `CRAWL_FORBIDDEN`.
+### Tự đọc mã nguồn, không phải khai báo gì
+
+- **Thông tin build** (project, scheme, bundle id, tên app, widget…) được dò **một lần** ở job "Xcode 27 simulator app" rồi chuyển cho các job khác.
+- **Các tab và màn hình của từng tab** được đọc từ mã Swift (`source_map.py`): `.tabItem`, `Tab("…")`, `tabBarItem` của UIKit. Mỗi kiểu, hàm, biến của app được nối với những gì nó dùng, nên biết một dòng code thay đổi hiện ra ở tab nào.
+- **Màn hình chỉ mở bằng launch argument** (màn hình xem trước như `-UITestOnlineMeetingPreview`) được tìm trong mã nguồn và trong UI test có sẵn; bộ dò mở và dò cả các màn hình đó. Bộ dò còn xoay bánh xe chọn, gõ thử ô tìm kiếm, xoay ngang màn hình, đưa app ra nền và báo khi app tự đăng xuất, nên phủ được những gì kịch bản cố định (CrashWalkTests) làm.
+- **Chế độ "Chỉ phần thay đổi"** (`scope.py`): so với lượt gần nhất đạt trên mọi đời iOS, lấy các dòng đã đổi, tìm khai báo chứa chúng rồi chỉ dò các tab và màn hình xem trước hiện ra phần đó. Code dùng chung cả app (khởi động, đăng nhập, phiên, model), code không tab nào dùng, cấu hình project, chuỗi, thư viện và chính bộ công cụ → chạy toàn bộ. Chỉ đổi widget → chỉ build và mở app. Chỉ đổi chú thích, tài liệu, workflow khác → không chạy. `.github/ios-test-areas.json` không còn cần; nếu có thì vẫn dùng để bỏ qua hoặc ép tab cho một số tệp.
+
+### Chỉ hỏi một lần
+
+- **Nút cấm bấm**: lần chạy đầu phải điền ô *Nút cấm bấm* trên form Run workflow (các nút đổi dữ liệu mà tên không nói rõ, ví dụ `Món chay|Tăng ca`; ghi `-` nếu không có). Câu trả lời được lưu vào `.github/ios-autotest.json` (một commit trên nhánh), các lần sau không hỏi lại; điền lại ô đó để thay. Trang kết quả lần đầu có gợi ý các nút đọc được trong mã nguồn.
+- **Tài khoản đăng nhập thử**: 2 secrets `TEST_LOGIN_USER` và `TEST_LOGIN_PASSWORD` (không để trong tệp vì repository có thể công khai). Để trống nếu app không cần đăng nhập. Nếu app hiện form đăng nhập mà chưa có secrets, lượt chạy báo lỗi "App cần đăng nhập" một lần; thêm secrets là xong. App có form đăng nhập nhưng muốn chỉ dò phần chưa đăng nhập: ghi `"no_login": true` trong `.github/ios-autotest.json`.
 
 ## Dùng cho một app khác
 

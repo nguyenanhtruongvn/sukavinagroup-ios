@@ -10,29 +10,39 @@ import XCTest
 /// to it, the app is relaunched and the crawl goes on, and the test fails at
 /// the end if anything crashed.
 ///
-/// Read-only by design: it never types into the app (except the sign-in
-/// form) and never taps a control whose label looks like it sends, saves,
-/// buys, deletes, approves, joins or signs out (`dangerAnywhere`,
-/// `dangerAtStart`, plus the app's own words from CRAWL_FORBIDDEN). Switches,
-/// sliders, text fields, links and unlabelled controls are left alone.
+/// Read-only by design: it never taps a control whose label looks like it
+/// sends, saves, buys, deletes, approves, joins or signs out (`dangerAnywhere`,
+/// `dangerAtStart`, plus the app's own words from CRAWL_FORBIDDEN). Besides
+/// buttons and rows it turns picker wheels and types a letter into search
+/// fields (nothing is sent: a search only reads). Switches, sliders, other
+/// text fields, links and unlabelled controls are left alone.
+///
+/// It also opens the screens the app shows only with a launch argument
+/// (debug previews such as `-UITestOnlineMeetingPreview`, read from the
+/// app's source by source_map.py) and crawls each of them.
 ///
 /// Settings come from environment variables; xcodebuild passes
 /// TEST_RUNNER_<NAME> to the test as <NAME>:
 ///   CRAWL_BUNDLE_ID        app to test (required)
-///   CRAWL_LOGIN_USER       test account, used only if a sign-in form shows
-///   CRAWL_LOGIN_PASSWORD
+///   CRAWL_LOGIN_USER       test account, used only if a sign-in form shows;
+///   CRAWL_LOGIN_PASSWORD   a sign-in form with no account fails the test
+///                          (the app needs one) unless CRAWL_NO_LOGIN=1
+///   CRAWL_VARIANTS         launch arguments to crawl too: variants separated
+///                          by |, the arguments of one variant by spaces
 ///   CRAWL_FORBIDDEN        extra labels never to tap, separated by |
 ///   CRAWL_MAX_STEPS        taps before stopping (default 250)
 ///   CRAWL_MAX_DEPTH        screens deep from a tab (default 4)
 ///   CRAWL_MINUTES          time budget (default 30)
-///   CRAWL_TABS             only these tabs, separated by | (empty = every tab);
+///   CRAWL_TABS             only these tabs, separated by | (empty = every tab,
+///                          "-" = none: only the launch variants);
 ///                          a run that tests only what a change touches
 ///   CRAWL_ROWS_PER_SCREEN  list rows opened per screen (default 2)
 ///   CRAWL_SCROLL_PAGES     extra pages scrolled on each screen to find
 ///                          controls further down (default 2)
 ///
-/// Besides crashes it reports hangs: the app still running but not
-/// answering XCTest three times in a row.
+/// Besides crashes it reports hangs (the app still running but not
+/// answering XCTest three times in a row) and sign-outs (the sign-in form
+/// coming back after a tap).
 ///
 /// On every new screen (and scrolled page) it also checks the display and
 /// prints `CRAWL: DISPLAY …` lines, which do not fail the test:
@@ -104,6 +114,16 @@ final class AutoCrawlTests: XCTestCase {
     /// Faint text under a fixed bottom bar, by page: a real problem only if
     /// the page cannot scroll it out from under the bar.
     private var underBottomBar: [String: [(label: String, note: String)]] = [:]
+    /// "-" in CRAWL_TABS: no tab, only the launch variants.
+    private var noTabs = false
+    private var noLogin = false
+    private var variants: [[String]] = []
+    private var signedIn = false
+    private var signOuts: [String] = []
+    /// Launch arguments of the variant being crawled (a relaunch keeps them).
+    private var variantArguments: [String] = []
+    /// The first screen after launch and sign-in.
+    private var homeScreen = ""
 
     private struct Control {
         let key: String
@@ -128,6 +148,10 @@ final class AutoCrawlTests: XCTestCase {
         rowsPerScreen = Int(env["CRAWL_ROWS_PER_SCREEN"] ?? "") ?? 2
         scrollPages = Int(env["CRAWL_SCROLL_PAGES"] ?? "") ?? 2
         deadline = Date().addingTimeInterval((Double(env["CRAWL_MINUTES"] ?? "") ?? 30) * 60)
+        noTabs = (env["CRAWL_TABS"] ?? "").trimmingCharacters(in: .whitespaces) == "-"
+        noLogin = env["CRAWL_NO_LOGIN"] == "1"
+        variants = (env["CRAWL_VARIANTS"] ?? "").split(separator: "|")
+            .map { $0.split(separator: " ").map(String.init) }.filter { !$0.isEmpty }
         onlyTabs = (env["CRAWL_TABS"] ?? "").split(separator: "|")
             .map { Self.words(String($0)) }.filter { !$0.isEmpty }
         let extra = (env["CRAWL_FORBIDDEN"] ?? "")
@@ -153,12 +177,21 @@ final class AutoCrawlTests: XCTestCase {
     func testCrawlEveryScreenWithoutChangingData() throws {
         print("CRAWL: app \(bundleID), up to \(maxSteps) taps, \(maxDepth) screens deep")
         launch()
-        signInIfNeeded()
+        try signInIfNeeded()
+        homeScreen = signature()
         let screenSize = XCUIApplication(bundleIdentifier: bundleID).windows.firstMatch.frame.size
         print("CRAWL: screen \(Int(screenSize.width))x\(Int(screenSize.height)) points")
 
-        var tabs = tabControls()
-        if !onlyTabs.isEmpty {
+        // Launch variants get up to a third of the time (they are short), the tabs the rest.
+        let total = deadline.timeIntervalSinceNow
+        let variantTime = variants.isEmpty ? 0 : (noTabs ? total : min(total / 3, Double(variants.count) * 180))
+        let finalDeadline = deadline
+        deadline = Date().addingTimeInterval(total - variantTime)
+
+        var tabs = noTabs ? [] : tabControls()
+        if noTabs {
+            print("CRAWL: no tab this change touches; only the launch variants")
+        } else if !onlyTabs.isEmpty {
             let chosen = tabs.filter { tab in onlyTabs.contains { Self.words(tab.shown) == $0 } }
             // A tab name that no longer matches must not hide the whole app.
             if chosen.isEmpty {
@@ -168,7 +201,9 @@ final class AutoCrawlTests: XCTestCase {
                 tabs = chosen
             }
         }
-        if tabs.isEmpty {
+        if noTabs {
+            // nothing: the variants below
+        } else if tabs.isEmpty {
             explore(path: [], depth: 0)
         } else {
             print("CRAWL: tabs \(tabs.map(\.shown).joined(separator: ", "))")
@@ -183,6 +218,8 @@ final class AutoCrawlTests: XCTestCase {
             }
             tabDeadline = .distantFuture
         }
+        deadline = finalDeadline
+        crawlVariants()
         rotateAndBackground()
 
         print("CRAWL: done. \(step) taps, \(openedScreens) screens opened, \(exploredScreens.count) distinct screens, \(crashes.count) crash(es), \(hangs.count) hang(s), \(displayIssues.count) display issue(s).")
@@ -191,6 +228,8 @@ final class AutoCrawlTests: XCTestCase {
         }
         for crash in crashes { print("CRAWL: CRASH \(crash)") }
         for hang in hangs { print("CRAWL: HANG \(hang)") }
+        for out in signOuts { print("CRAWL: SIGNED OUT \(out)") }
+        XCTAssertTrue(signOuts.isEmpty, "The app signed the test account out \(signOuts.count) time(s):\n" + signOuts.joined(separator: "\n"))
         XCTAssertTrue(hangs.isEmpty, "The app stopped answering \(hangs.count) time(s):\n" + hangs.joined(separator: "\n"))
         XCTAssertTrue(crashes.isEmpty, "The app crashed \(crashes.count) time(s):\n" + crashes.joined(separator: "\n"))
     }
@@ -240,7 +279,112 @@ final class AutoCrawlTests: XCTestCase {
                     if !returnTo(page, path: path) { return }
                 }
             }
+            if pageNumber == 0 && withinBudget {
+                if currentScreen != page && !returnTo(page, path: path) { return }
+                exerciseInputs(path)
+            }
         }
+    }
+
+    /// Inputs that change only what the screen shows: turn each picker wheel
+    /// one step and type a letter into a search field (then clear it). A
+    /// crash or hang here is caught like after a tap.
+    private func exerciseInputs(_ path: [Control]) {
+        let wheels = app.pickerWheels.allElementsBoundByIndex.prefix(4).filter { $0.exists && $0.isHittable }
+        for (number, wheel) in wheels.enumerated() where withinBudget {
+            step += 1
+            let where_ = describe(path) + " › bánh xe chọn \(number + 1)"
+            print("CRAWL: step \(step) \(where_)")
+            lastStep = "step \(step): \(where_)"
+            wheel.swipeUp(velocity: .slow)
+            guard checkAfter(where_, path: path) else { return }
+        }
+        let search = app.searchFields.firstMatch
+        if search.exists, search.isHittable, withinBudget {
+            step += 1
+            let where_ = describe(path) + " › ô tìm kiếm"
+            print("CRAWL: step \(step) \(where_)")
+            lastStep = "step \(step): \(where_)"
+            guard safeTap(search) else { return }
+            pause(0.8)
+            if app.keyboards.count > 0 {
+                search.typeText("a")
+                pause(1.5)
+                guard checkAfter(where_, path: path) else { return }
+                search.typeText(XCUIKeyboardKey.delete.rawValue)
+                pause(0.8)
+            }
+            guard checkAfter(where_, path: path) else { return }
+            checkDisplay(path, page: 0)
+        }
+    }
+
+    /// After an action that is not a tap: still running, still signed in?
+    private func checkAfter(_ where_: String, path: [Control]) -> Bool {
+        pause(0.8)
+        if app.state == .notRunning || app.state == .unknown {
+            pause(1)
+            if app.state == .notRunning || app.state == .unknown {
+                crashes.append("after step \(step): \(where_)")
+                print("CRAWL: !!! the app stopped after step \(step): \(where_)")
+                launch()
+                try? signInIfNeeded()
+                currentScreen = signature()
+                return false
+            }
+        }
+        noteSignOut(where_)
+        currentScreen = signature()
+        return true
+    }
+
+    /// The sign-in form back on screen after the crawl had signed in: the app
+    /// lost the session (a real bug for users). Signs in again and goes on.
+    private func noteSignOut(_ where_: String) {
+        guard signedIn, app.secureTextFields.firstMatch.exists, app.tabBars.count == 0 else { return }
+        let signIn = app.buttons.allElementsBoundByIndex.contains { button in
+            button.exists && Self.signInWords.map(Self.words).contains(Self.words(button.label))
+        }
+        guard signIn else { return }
+        signOuts.append("after step \(step): \(where_)")
+        print("CRAWL: !!! signed out after step \(step): \(where_)")
+        signedIn = false
+        try? signInIfNeeded()
+    }
+
+    // MARK: - Launch variants
+
+    /// Opens each screen the app shows only with a launch argument and crawls
+    /// it like a tab, with an equal share of the time left.
+    private func crawlVariants() {
+        guard !variants.isEmpty else { return }
+        let home = homeScreen
+        for (number, arguments) in variants.enumerated() {
+            guard step < maxSteps, Date() < deadline else { break }
+            let share = deadline.timeIntervalSinceNow / Double(variants.count - number)
+            tabDeadline = Date().addingTimeInterval(share)
+            let name = "mở thử " + arguments.joined(separator: " ")
+            print("CRAWL: variant \(name)")
+            launch(arguments: arguments)
+            try? signInIfNeeded()
+            pause(2)
+            step += 1
+            lastStep = "step \(step): \(name)"
+            guard checkAfter(name, path: []) else { continue }
+            let screen = signature()
+            if screen == home || exploredScreens.contains(screen) {
+                print("CRAWL: \(name) shows no screen of its own")
+                continue
+            }
+            let marker = Control(key: "variant|\(number)", type: .other, identifier: "", label: name,
+                                 index: 0, shown: name, isTab: false)
+            variantArguments = arguments
+            explore(path: [marker], depth: 1)
+            variantArguments = []
+        }
+        tabDeadline = .distantFuture
+        launch()
+        try? signInIfNeeded()
     }
 
     /// Drags the content up by most of a screen. False when nothing moved
@@ -277,8 +421,8 @@ final class AutoCrawlTests: XCTestCase {
                 crashes.append("after step \(step): \(where_)")
                 print("CRAWL: !!! the app stopped after step \(step): \(where_)")
                 keepScreenshot("crash \(step)")
-                launch()
-                signInIfNeeded()
+                launch(arguments: variantArguments)
+                try? signInIfNeeded()
                 currentScreen = signature()
                 return false
             }
@@ -289,6 +433,7 @@ final class AutoCrawlTests: XCTestCase {
             pause(1)
         }
         dismissAlertIfAny()
+        noteSignOut(where_)
         keepScreenshot(where_)
         currentScreen = signature()
         return true
@@ -430,10 +575,11 @@ final class AutoCrawlTests: XCTestCase {
             break
         }
         if signature() == screen { return true }
-        // Lost: start the app again and replay the path.
-        launch()
-        signInIfNeeded()
-        for control in path {
+        // Lost: start the app again (with the variant's arguments) and replay the path.
+        launch(arguments: variantArguments)
+        try? signInIfNeeded()
+        pause(variantArguments.isEmpty ? 0 : 2)
+        for control in path where !control.key.hasPrefix("variant|") {
             let element = resolve(control)
             guard element.waitForExistence(timeout: 6), element.isHittable, safeTap(element) else { return false }
             pause(1.2)
@@ -491,7 +637,7 @@ final class AutoCrawlTests: XCTestCase {
         if element.exists && element.isHittable { return }
         print("CRAWL: tab bar covered, starting the app again")
         launch()
-        signInIfNeeded()
+        try? signInIfNeeded()
     }
 
     private static let promptWords = ["Not Now", "Để sau", "Không phải bây giờ", "Lúc khác", "Không bây giờ"]
@@ -521,7 +667,7 @@ final class AutoCrawlTests: XCTestCase {
 
     // MARK: - Launch and sign-in
 
-    private func launch() {
+    private func launch(arguments: [String] = []) {
         // A new XCUIApplication each time: the old one may have lost track of
         // the process, and then its launch()/terminate() fail the test with
         // "Failed to terminate <app>:0" (runs 7 and 8) without any crash.
@@ -529,6 +675,12 @@ final class AutoCrawlTests: XCTestCase {
             XCUIDevice.shared.press(.home)
             pause(1)
             app = XCUIApplication(bundleIdentifier: bundleID)
+        }
+        if !arguments.isEmpty || !app.launchArguments.isEmpty {
+            // A variant (or back to normal): the app must start again with them.
+            if app.state != .notRunning { XCUIDevice.shared.press(.home); pause(1) }
+            app = XCUIApplication(bundleIdentifier: bundleID)
+            app.launchArguments = arguments
         }
         app.launch()
         // Wait for the first screen (a fresh simulator can be slow).
@@ -541,12 +693,17 @@ final class AutoCrawlTests: XCTestCase {
         dismissPrompts()
     }
 
-    private func signInIfNeeded() {
+    private func signInIfNeeded() throws {
         let secure = app.secureTextFields.firstMatch
         guard secure.waitForExistence(timeout: 5) else { return }
         guard !user.isEmpty, !password.isEmpty else {
-            print("CRAWL: a sign-in form is shown but no test account was given; crawling the signed-out screens only")
-            return
+            if noLogin {
+                print("CRAWL: a sign-in form is shown; no test account (CRAWL_NO_LOGIN): crawling the signed-out screens only")
+                return
+            }
+            print("CRAWL: NEEDS LOGIN the app shows a sign-in form and no test account was given")
+            XCTFail("App cần đăng nhập: thêm 2 secrets TEST_LOGIN_USER và TEST_LOGIN_PASSWORD (Settings › Secrets and variables › Actions) rồi chạy lại.")
+            throw XCTSkip("no test account")
         }
         // The field above the password one takes the user name.
         let fields = app.textFields.allElementsBoundByIndex.filter { $0.exists && $0.frame.minY < secure.frame.minY }
@@ -571,6 +728,7 @@ final class AutoCrawlTests: XCTestCase {
             pause(1)
             if anyPrompt() { dismissPrompts(); break }
         }
+        signedIn = true
         print("CRAWL: signed in")
     }
 
