@@ -1,5 +1,5 @@
 name: Test ios 16, 17, 18, 26, 27
-run-name: ${{ inputs.retry_of && format('Tự chạy lại lượt {0} (GitHub hết máy Mac)', inputs.retry_of) || format('{0} · {1}{2}', github.workflow, inputs.scope == 'Toàn bộ' && 'toàn bộ' || 'phần thay đổi', inputs.crawl_minutes == '0' && ' · không dò' || '') }}
+run-name: ${{ github.event.client_payload.retry_of && format('Tự chạy lại lượt {0} (GitHub hết máy Mac)', github.event.client_payload.retry_of) || format('{0} · {1}', github.workflow, inputs.scope == 'Toàn bộ' && 'toàn bộ' || 'phần thay đổi') }}
 
 # Signs in with the test account (repository secrets
 # SUKAVINA_TEST_EMPLOYEE_CODE and SUKAVINA_TEST_PASSWORD), then opens every
@@ -105,28 +105,22 @@ on:
         description: 'iOS 16 (launch check only)'
         type: boolean
         default: true
-      crawl_minutes:
-        description: 'Phút tự dò màn hình cho mỗi lượt sáng / tối của mỗi đời iOS (0 = không dò)'
-        required: false
-        type: string
-        default: '30'
-      retry_of:
-        description: 'Để trống (công cụ tự điền khi chạy lại vì GitHub hết máy Mac)'
-        required: false
-        type: string
-        default: ''
+  # The re-run when GitHub had no Mac starts this workflow itself, without
+  # a field on the Run workflow form (only the default branch's copy runs).
+  repository_dispatch:
+    types: [ios-ui-crash-walk-retry]
   # Manual only (Actions → Run workflow): no longer runs on every push.
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-crash-walk-${{ github.ref }}${{ inputs.retry_of && '-retry' || '' }}
+  group: ios-ui-crash-walk-${{ github.ref }}${{ github.event.client_payload.retry_of && '-retry' || '' }}
   cancel-in-progress: true
 
 jobs:
   plan:
-    if: ${{ inputs.retry_of == '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     name: Versions to test
     runs-on: ubuntu-latest
     permissions:
@@ -181,7 +175,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           SCOPE: ${{ inputs.scope == 'Toàn bộ' && 'full' || 'changes' }}
           AREAS: .github/ios-test-areas.json
-          CRAWL_MINUTES: ${{ inputs.crawl_minutes || '30' }}
+          CRAWL_MINUTES: '30'
           PER_TAB_MINUTES: '8'
           PER_VARIANT_MINUTES: '3'
           SUMMARY: ${{ github.step_summary }}
@@ -896,7 +890,7 @@ jobs:
   # GitHub's Mac pool sometimes runs out: a job then fails with "The job
   # was not acquired by Runner" without running a single step, which says
   # nothing about the app and uploads nothing. no-runner-check sees that at
-  # the end of the run and starts this same workflow with retry_of=<run>;
+  # the end of the run and starts this same workflow (repository_dispatch);
   # that copy only runs rerun-failed-jobs, which waits for this run to end
   # and then does "Re-run failed jobs" on it (jobs that passed keep their
   # result). At most 3 re-runs. Real failures are never re-run.
@@ -904,16 +898,15 @@ jobs:
   no-runner-check:
     name: Check for jobs GitHub found no Mac for
     needs: [plan, app, launch-ios16, walk]
-    if: ${{ always() && !cancelled() && inputs.retry_of == '' && contains(needs.*.result, 'failure') && github.run_attempt <= 3 }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && contains(needs.*.result, 'failure') && github.run_attempt <= 3 }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: write
       checks: read
-      contents: read
+      contents: write   # repository_dispatch starts the re-run
     env:
       GH_TOKEN: ${{ github.token }}
-      INPUTS_JSON: ${{ toJSON(github.event.inputs) }}
     steps:
       - name: Start a re-run if a job got no runner
         shell: bash
@@ -933,14 +926,12 @@ jobs:
             echo "Every failed job got a runner: a real failure, not re-run." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          WF_FILE="$(basename "${GITHUB_WORKFLOW_REF%@*}")"
-          echo "$INPUTS_JSON" | jq --arg id "$GITHUB_RUN_ID" '(. // {}) + {retry_of: $id} | with_entries(.value |= tostring)' > "$RUNNER_TEMP/inputs.json"
-          gh workflow run "$WF_FILE" --repo "$REPO" --ref "$GITHUB_REF_NAME" --json < "$RUNNER_TEMP/inputs.json"
+          gh api "repos/$REPO/dispatches" -f event_type=ios-ui-crash-walk-retry -f "client_payload[retry_of]=$GITHUB_RUN_ID"
           echo "GitHub found no Mac for: $NO_RUNNER. Re-run $GITHUB_RUN_ATTEMPT of 3 starts in a few minutes (failed jobs only)." | tee -a "$GITHUB_STEP_SUMMARY"
 
   rerun-failed-jobs:
-    name: Re-run run ${{ inputs.retry_of }} (GitHub had no Mac)
-    if: ${{ inputs.retry_of != '' }}
+    name: Re-run run ${{ github.event.client_payload.retry_of }} (GitHub had no Mac)
+    if: ${{ github.event_name == 'repository_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -948,7 +939,7 @@ jobs:
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.retry_of }}
+      RUN_ID: ${{ github.event.client_payload.retry_of }}
     steps:
       - name: Wait for the run to end, then re-run its failed jobs
         shell: bash
