@@ -866,6 +866,21 @@ final class AutoCrawlTests: XCTestCase {
                     found.append(("chữ bị rút gọn thành …", label, ""))
                 }
             }
+            // 5. A title drawn beside a control but hidden from XCTest
+            //    (VoiceOver reads the control's own name, e.g. "Bắt đầu"
+            //    beside its date and time): only the pixels left of the
+            //    control show it cut to "…".
+            let dotted = shown.filter { $0.label.hasSuffix("…") || $0.label.hasSuffix("...") }
+            for box in shown where box.type != .staticText && box.frame.height >= 16 && box.frame.height <= 80 {
+                let left = window.minX + 20
+                let strip = CGRect(x: left, y: box.frame.minY, width: box.frame.minX - 4 - left, height: box.frame.height)
+                guard strip.width >= 40, !dotted.contains(where: { $0.frame.intersects(strip) }) else { continue }
+                if pixels.endsWithEllipsis(in: strip) {
+                    let label = "chữ bên trái \"\(box.label.prefix(40))\""
+                    print("CRAWL: NOTE cut \(label) at \(Self.rect(strip))")
+                    found.append(("chữ bị rút gọn thành …", label, ""))
+                }
+            }
         }
 
         guard !found.isEmpty else { return }
