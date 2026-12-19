@@ -16,7 +16,7 @@ Workflow `ios-ui-crash-walk.yml` chạy bộ dò này **ngay sau kịch bản c�
 - **Thiết bị:** mỗi đời iOS dùng iPhone **màn hình nhỏ nhất mà đời iOS đó còn hỗ trợ** (cỡ iPhone 8 / SE, 375×667 điểm), tự chọn theo máy ảo có trên GitHub. Tên máy được ghi ở đầu phần kết quả của từng đời iOS.
 - **Sáng và tối:** bộ dò chạy 2 lượt, lượt đầu giao diện sáng, lượt sau giao diện tối. iOS 18 dùng thêm cỡ chữ lớn nhất ở cả 2 lượt.
 - **Lỗi hiển thị:** trên mỗi màn hình mới, bộ dò kiểm tra chữ/nút bị cắt ở mép màn hình (chỗ không cuộn được), chữ đè lên chữ, và chữ gần như không nhìn thấy (độ tương phản với nền dưới 1,3:1, hay gặp khi đổi sang giao diện tối). Các lỗi này hiện thành cảnh báo trong trang kết quả lượt chạy, không làm job đỏ; văng và treo mới làm job đỏ.
-- Mỗi màn hình được cuộn thêm `scroll-pages` trang để tìm cả nút nằm dưới. App bị treo (không phản hồi 3 lần liên tiếp) cũng tính là lỗi. `crawl_minutes` là số phút cho mỗi lượt; đặt 0 khi chạy tay để bỏ phần dò.
+- Mỗi màn hình được cuộn thêm `scroll-pages` trang để tìm cả nút nằm dưới. App bị treo (không phản hồi 3 lần liên tiếp) cũng tính là lỗi. Mỗi lượt dò tối đa 30 phút (chế độ "Chỉ phần thay đổi" tự rút ngắn theo phần bị ảnh hưởng).
 
 ### Tự đọc mã nguồn, không phải khai báo gì
 
